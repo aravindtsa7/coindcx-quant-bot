@@ -96,7 +96,20 @@ const DELTA_PHASE4B_RULES = new Set([
   'vwap_st_burst',
 ]);
 
-describe('Versioned Strategy Catalog Contract (Phase 1 -> Phase 4B)', () => {
+const DELTA_PHASE5_CUSTOM_RULES = new Set([
+  'scalp_vwap_ema',
+  'scalp_rsi4_bb',
+  'scalp_vol_burst',
+  'scalp_ema_ribbon',
+  'meme_liq_snapback',
+  'meme_pump_ignition',
+  'alt_ema_wave',
+  'vol_obv_breakout',
+  'vol_vwap_expansion',
+  'vol_dryup_breakout',
+]);
+
+describe('Versioned Strategy Catalog Contract (Phase 1 -> Phase 5)', () => {
   it('assigns unique canonical template IDs, stable semantic versions, and deterministic immutable metadata', () => {
     const ids = STRATEGY_CATALOG.map((entry) => entry.id);
     expect(new Set(ids).size).toBe(STRATEGY_CATALOG.length);
@@ -166,7 +179,8 @@ describe('Versioned Strategy Catalog Contract (Phase 1 -> Phase 4B)', () => {
         ruleType === 'vol_climax_reversal' ||
         ruleType === 'bb_squeeze_adx' ||
         DELTA_PHASE4A_RULES.has(ruleType) ||
-        DELTA_PHASE4B_RULES.has(ruleType)
+        DELTA_PHASE4B_RULES.has(ruleType) ||
+        DELTA_PHASE5_CUSTOM_RULES.has(ruleType)
           ? 'IMPLEMENTED_OFFLINE_ONLY'
           : 'PLANNED_TEMPLATE';
       expect(entry?.implementationStatus).toBe(expectedStatus);
@@ -178,32 +192,51 @@ describe('Versioned Strategy Catalog Contract (Phase 1 -> Phase 4B)', () => {
       const entry = getStrategyCatalogEntry(templateId!);
       expect(entry?.origin).toBe('DELTA_BUILTIN');
       expect(entry?.sourceRuleId).toBe(builtinName);
-      expect(entry?.implementationStatus).toBe('PLANNED_TEMPLATE');
+      expect(entry?.implementationStatus).toBe('IMPLEMENTED_OFFLINE_ONLY');
+      expect(entry?.parityStatus).toBe('PARITY_VERIFIED');
+      expect(entry?.executionPolicyCompatibility.coindcxDefaultPolicy).toBe(false);
     }
 
-    // Four overlapping families + 7 Phase 4A + 8 Phase 4B rules remain offline-only (19 total) alongside 10 CoinDCX existing
+    // All 36 Delta strategies (4 overlapping v2 + 7 Phase 4A + 8 Phase 4B + 10 Phase 5 custom + 7 Delta built-ins) are offline-only alongside 10 CoinDCX existing
     expect(listOfflineParityImplementations().map((e) => e.id).sort()).toEqual([
+      'alt_ema_wave',
       'bb_rsi_snapback',
       'bb_squeeze_adx@2.0.0-delta',
       'bb_squeeze_quick_tp',
       'bollinger_breakout',
+      'bollinger_volume_breakout',
       'delta_supertrend',
       'donchian_adx_breakout',
+      'donchian_atr_breakout',
       'ema_cross',
       'ema_macd_pullback',
+      'ema_macd_trend',
       'ema_pullback_scalp',
       'ema_swing_4h',
       'keltner_momentum',
+      'keltner_squeeze_momentum',
       'liquidity_sweep_mss@2.0.0-delta',
       'liquidity_sweep_sfp@2.0.0-delta',
       'macd_cross',
+      'meme_liq_snapback',
+      'meme_pump_ignition',
       'rsi_reversal',
+      'scalp_ema_ribbon',
+      'scalp_rsi4_bb',
+      'scalp_vol_burst',
+      'scalp_vwap_ema',
       'session_orb_breakout',
+      'supertrend_donchian_trend',
       'supertrend_ema_pullback',
+      'supertrend_ema_rsi',
       'vol_climax_reversal@2.0.0-delta',
+      'vol_dryup_breakout',
+      'vol_obv_breakout',
+      'vol_vwap_expansion',
+      'vwap_ema_pullback',
       'vwap_st_burst',
     ]);
-    for (const phase4Id of [
+    for (const phase4And5Id of [
       'ema_cross',
       'delta_supertrend',
       'rsi_reversal',
@@ -219,8 +252,10 @@ describe('Versioned Strategy Catalog Contract (Phase 1 -> Phase 4B)', () => {
       'ema_pullback_scalp',
       'bb_rsi_snapback',
       'vwap_st_burst',
+      ...DELTA_PHASE5_CUSTOM_RULES,
+      ...DELTA_BUILTIN_NAMES,
     ]) {
-      const entry = getStrategyCatalogEntry(phase4Id)!;
+      const entry = getStrategyCatalogEntry(phase4And5Id)!;
       expect(entry.implementationStatus).toBe('IMPLEMENTED_OFFLINE_ONLY');
       expect(entry.parityStatus).toBe('PARITY_VERIFIED');
       expect(entry.lifecycle).toEqual({
@@ -383,11 +418,8 @@ describe('Versioned Strategy Catalog Contract (Phase 1 -> Phase 4B)', () => {
     expect(validateCatalogParameters('nonexistent_strategy', {}).ok).toBe(false);
     expect(() => assertTemplateExecutable('nonexistent_strategy')).toThrow(/UNSUPPORTED_TEMPLATE/);
 
-    expect(listPlannedTemplates()).toHaveLength(17);
-    for (const planned of listPlannedTemplates()) {
-      expect(() => assertTemplateExecutable(planned.id)).toThrow(/PLANNED_TEMPLATE_NOT_EXECUTABLE/);
-      expect(() => assertTemplateOfflineEvaluatable(planned.id)).toThrow(/PLANNED_TEMPLATE_NOT_EXECUTABLE/);
-    }
+    expect(listPlannedTemplates()).toHaveLength(0);
+    expect(listOfflineParityImplementations()).toHaveLength(36);
     for (const offlineOnly of listOfflineParityImplementations()) {
       expect(() => assertTemplateExecutable(offlineOnly.id)).toThrow(/OFFLINE_ONLY_TEMPLATE_NOT_PUBLICLY_ACTIVE/);
       expect(assertTemplateOfflineEvaluatable(offlineOnly.id).id).toBe(offlineOnly.id);

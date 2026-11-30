@@ -1,9 +1,11 @@
 import type { DeltaCandle, DeltaGapPolicy, DeltaValue } from '../../core/delta-indicators';
 import type {
   DeltaAllRuleId,
+  DeltaBuiltinStrategyId,
   DeltaParameterValidationMode,
   DeltaPhase4aRuleId,
   DeltaPhase4bRuleId,
+  DeltaPhase5CustomRuleId,
 } from '../../core/delta-parameter-contracts';
 import type { ValidatedClosed4hMacroSource } from './signal-helpers';
 
@@ -19,7 +21,12 @@ export type DeltaStrategyRuleId =
   | 'bb_squeeze_adx';
 
 export type DeltaStrategyTemplateId = `${DeltaStrategyRuleId}@2.0.0-delta`;
-export type DeltaOfflineTemplateId = DeltaStrategyTemplateId | DeltaPhase4aRuleId | DeltaPhase4bRuleId;
+export type DeltaOfflineTemplateId =
+  | DeltaStrategyTemplateId
+  | DeltaPhase4aRuleId
+  | DeltaPhase4bRuleId
+  | DeltaPhase5CustomRuleId
+  | DeltaBuiltinStrategyId;
 export type DeltaStrategyVersion = '2.0.0-delta' | '1.0.0';
 export type { DeltaAllRuleId as _DeltaAllRuleIdRef };
 
@@ -45,7 +52,8 @@ export interface DeltaSignalEvent {
   readonly rawSignal: DeltaSignal;
   readonly entryEvent: DeltaEntryEventType;
   readonly exitEvent: DeltaExitEventType;
-  readonly requestsPositionExit: false;
+  readonly requestsPositionExit: boolean;
+  readonly exitSignal?: DeltaSignal;
   readonly rawCondLong: boolean;
   readonly rawCondShort: boolean;
   readonly condLong: boolean;
@@ -62,7 +70,8 @@ export interface DeltaStrategyBarResult {
   readonly signal: DeltaSignal;
   readonly entryEvent: DeltaEntryEventType;
   readonly exitEvent: DeltaExitEventType;
-  readonly requestsPositionExit: false;
+  readonly requestsPositionExit: boolean;
+  readonly exitSignal?: DeltaSignal;
 }
 
 export interface DeltaStrategyEvaluationResult<
@@ -82,6 +91,7 @@ export interface DeltaStrategyEvaluationResult<
   readonly condLong: readonly boolean[];
   readonly condShort: readonly boolean[];
   readonly signal: readonly DeltaSignal[];
+  readonly exitSignal?: readonly DeltaSignal[];
   readonly events: readonly DeltaSignalEvent[];
 }
 

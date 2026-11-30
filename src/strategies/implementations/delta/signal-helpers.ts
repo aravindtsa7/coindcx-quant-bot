@@ -1,5 +1,6 @@
 import { strategySha256CanonicalJson } from '../../core/canonical';
 import {
+  ONE_DAY_MS,
   assertPositiveInteger,
   assertSupportedDeltaTimeframe,
   assertValidClosed4hCandles,
@@ -14,6 +15,7 @@ import {
 import type {
   DeltaAppliedEntryFiltersResult,
   DeltaEntryEventType,
+  DeltaExitEventType,
   DeltaExternalEntryFilters,
   DeltaIncrementalEvaluator,
   DeltaIncrementalEvaluatorOptions,
@@ -27,6 +29,10 @@ export function toDeltaEntryEvent(signal: DeltaSignal): DeltaEntryEventType {
   return signal === 1 ? 'LONG_ENTRY_EVENT' : signal === -1 ? 'SHORT_ENTRY_EVENT' : 'NO_ENTRY_EVENT';
 }
 
+export function toDeltaExitEvent(exitSignal: DeltaSignal): DeltaExitEventType {
+  return exitSignal === 1 ? 'EXIT_LONG_EVENT' : exitSignal === -1 ? 'EXIT_SHORT_EVENT' : 'NONE';
+}
+
 export function buildDeltaSignalEvents(
   candles: readonly DeltaCandle[],
   rawCondLong: readonly boolean[],
@@ -34,18 +40,21 @@ export function buildDeltaSignalEvents(
   condLong: readonly boolean[],
   condShort: readonly boolean[],
   signal: readonly DeltaSignal[],
+  exitSignal?: readonly DeltaSignal[],
 ): DeltaSignalEvent[] {
   const out = new Array<DeltaSignalEvent>(candles.length);
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i]!;
     const sig = signal[i]!;
+    const ex = exitSignal ? (exitSignal[i] ?? 0) : 0;
     out[i] = {
       openTimeMs: c.openTimeMs,
       closeTimeMs: c.closeTimeMs,
       rawSignal: sig,
       entryEvent: toDeltaEntryEvent(sig),
-      exitEvent: 'NONE',
-      requestsPositionExit: false,
+      exitEvent: toDeltaExitEvent(ex),
+      requestsPositionExit: ex !== 0,
+      ...(exitSignal !== undefined ? { exitSignal: ex } : {}),
       rawCondLong: Boolean(rawCondLong[i]),
       rawCondShort: Boolean(rawCondShort[i]),
       condLong: Boolean(condLong[i]),
@@ -941,6 +950,122 @@ export class StreamingRolling24hVwap {
   }
 }
 
+/**
+ * O(1)-per-bar UTC daily-anchored VWAP matching `deltaUtcDayVwap` (`strategies.py:L162-L170`).
+ * Resets strictly on UTC midnight (`Math.floor(openTimeMs / ONE_DAY_MS)`).
+ */
+export class StreamingUtcDayVwap {
+  #currentDay = -1;
+  #pvSum = 0;
+  #volSum = 0;
+  #hasPosVol = false;
+
+  public update(candle: DeltaCandle): DeltaValue {
+    const utcDay = Math.floor(candle.openTimeMs / ONE_DAY_MS);
+    if (utcDay !== this.#currentDay) {
+      this.#currentDay = utcDay;
+      this.#pvSum = 0;
+      this.#volSum = 0;
+      this.#hasPosVol = false;
+    }
+    const typical = (candle.high + candle.low + candle.close) / 3.0;
+    this.#pvSum += typical * candle.volume;
+    this.#volSum += candle.volume;
+    if (candle.volume > 0) this.#hasPosVol = true;
+    return this.#hasPosVol && this.#volSum > 0 ? this.#pvSum / this.#volSum : null;
+  }
+}
+
+export interface StreamingObvPoint {
+  readonly obv: number;
+  readonly obvEma: DeltaValue;
+}
+
+/**
+ * O(1)-per-bar streaming OBV + first-value-seeded `OBV_EMA` matching `deltaObv`
+ * (`strategies.py:L173-L179`): `obv[0] = 0`, `obv_ema` seeded at index `0` (NOT SMA-seeded),
+ * masked to `null` until `span` bars have accrued.
+ */
+export class StreamingObv {
+  readonly #span: number;
+  readonly #alpha: number;
+  readonly #oneMinusAlpha: number;
+  #prevClose: number | null = null;
+  #obv = 0;
+  #count = 0;
+  #ewm = 0;
+
+  public constructor(obvSpan = 20) {
+    const span = Math.max(2, Math.trunc(assertPositiveInteger(obvSpan, 'streaming_obv_span')));
+    this.#span = span;
+    this.#alpha = 2.0 / (span + 1);
+    this.#oneMinusAlpha = 1.0 - this.#alpha;
+  }
+
+  public update(candle: DeltaCandle): StreamingObvPoint {
+    if (this.#prevClose !== null) {
+      const dir = candle.close > this.#prevClose ? 1 : candle.close < this.#prevClose ? -1 : 0;
+      this.#obv += dir * candle.volume;
+    }
+    this.#prevClose = candle.close;
+    this.#count++;
+    if (this.#count === 1) {
+      this.#ewm = this.#obv;
+    } else {
+      this.#ewm = this.#alpha * this.#obv + this.#oneMinusAlpha * this.#ewm;
+    }
+    return Object.freeze({
+      obv: this.#obv,
+      obvEma: this.#count >= this.#span ? this.#ewm : null,
+    });
+  }
+}
+
+/**
+ * O(1)-amortized streaming Relative Volume matching `deltaRvol(candles, volMaPeriod)`
+ * (`strategies.py:L182-L186`): `volume / SMA(volume, max(2, volMaPeriod))`.
+ */
+export class StreamingRvol {
+  readonly #period: number;
+  readonly #ring: number[];
+  #head = 0;
+  #filled = 0;
+  #posCount = 0;
+  #step = 0;
+  #sum = 0;
+
+  public constructor(volMaPeriod = 20) {
+    const n = Math.max(2, Math.trunc(assertPositiveInteger(volMaPeriod, 'streaming_rvol')));
+    this.#period = n;
+    this.#ring = new Array<number>(n).fill(0);
+  }
+
+  public update(volume: number): DeltaValue {
+    if (this.#filled === this.#period) {
+      const old = this.#ring[this.#head]!;
+      this.#sum -= old;
+      if (old > 0) this.#posCount--;
+    } else {
+      this.#filled++;
+    }
+    this.#ring[this.#head] = volume;
+    if (volume > 0) this.#posCount++;
+    this.#head = (this.#head + 1) % this.#period;
+    this.#sum += volume;
+
+    if (this.#filled > 0 && (this.#step & 2047) === 0) {
+      let s = 0;
+      for (let j = 0; j < this.#filled; j++) s += this.#ring[j]!;
+      this.#sum = s;
+    }
+    this.#step++;
+
+    if (this.#filled < this.#period || this.#posCount === 0) return null;
+    const mean = this.#sum / this.#period;
+    return mean > 0 ? volume / mean : null;
+  }
+}
+
 interface AuthenticMacroSourceRecord {
   readonly wrapper: ValidatedClosed4hMacroSource;
   readonly contentHash: string;
@@ -1523,6 +1648,7 @@ export function createMacroAwareOfflineIncrementalRunner<
     readonly rawCondShort: boolean;
     readonly condLong: boolean;
     readonly condShort: boolean;
+    readonly exitSignal?: DeltaSignal;
   },
 ): DeltaIncrementalEvaluator<TParams, TTemplateId, TRuleId, TVersion> {
   const tfMin = assertSupportedDeltaTimeframe(config.timeframeMinutes);
@@ -1610,6 +1736,7 @@ export function createMacroAwareOfflineIncrementalRunner<
     prevCandle = safeCandle;
     barIndex++;
 
+    const ex = step.exitSignal ?? 0;
     return {
       openTimeMs: safeCandle.openTimeMs,
       closeTimeMs: safeCandle.closeTimeMs,
@@ -1619,8 +1746,9 @@ export function createMacroAwareOfflineIncrementalRunner<
       condShort: step.condShort,
       signal,
       entryEvent: toDeltaEntryEvent(signal),
-      exitEvent: 'NONE',
-      requestsPositionExit: false,
+      exitEvent: toDeltaExitEvent(ex),
+      requestsPositionExit: ex !== 0,
+      ...(step.exitSignal !== undefined ? { exitSignal: ex } : {}),
     };
   };
 

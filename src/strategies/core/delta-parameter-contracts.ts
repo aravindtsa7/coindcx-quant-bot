@@ -27,7 +27,33 @@ export type DeltaPhase4bRuleId =
   | 'bb_rsi_snapback'
   | 'vwap_st_burst';
 
-export type DeltaAllRuleId = DeltaCoreRuleId | DeltaPhase4aRuleId | DeltaPhase4bRuleId;
+export type DeltaPhase5CustomRuleId =
+  | 'scalp_vwap_ema'
+  | 'scalp_rsi4_bb'
+  | 'scalp_vol_burst'
+  | 'scalp_ema_ribbon'
+  | 'meme_liq_snapback'
+  | 'meme_pump_ignition'
+  | 'alt_ema_wave'
+  | 'vol_obv_breakout'
+  | 'vol_vwap_expansion'
+  | 'vol_dryup_breakout';
+
+export type DeltaBuiltinStrategyId =
+  | 'supertrend_ema_rsi'
+  | 'bollinger_volume_breakout'
+  | 'vwap_ema_pullback'
+  | 'donchian_atr_breakout'
+  | 'ema_macd_trend'
+  | 'keltner_squeeze_momentum'
+  | 'supertrend_donchian_trend';
+
+export type DeltaAllRuleId =
+  | DeltaCoreRuleId
+  | DeltaPhase4aRuleId
+  | DeltaPhase4bRuleId
+  | DeltaPhase5CustomRuleId
+  | DeltaBuiltinStrategyId;
 
 export type DeltaParameterValidationMode = 'PYTHON_SOURCE' | 'PUBLIC_CATALOG';
 
@@ -1305,12 +1331,266 @@ export const DELTA_PHASE4B_RULE_PARAMETER_CONTRACTS: Readonly<
   },
 });
 
+const SCALP_VWAP_EMA_FIELDS: readonly DeltaRuleParameterContractField[] = [
+  { key: 'fast_ema', deltaKey: 'fast_ema', label: 'Fast EMA', type: 'integer', defaultValue: 9, publicMin: 2, publicMax: 100, step: 1, pythonMin: 1, clampMin: 2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Fast EMA period (Python clamps >= 2).' },
+  { key: 'slow_ema', deltaKey: 'slow_ema', label: 'Slow EMA', type: 'integer', defaultValue: 21, publicMin: 3, publicMax: 200, step: 1, pythonMin: 1, clampMin: 3, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Slow EMA period (> fast_ema).' },
+  { key: 'trend_ema', deltaKey: 'trend_ema', label: 'Trend EMA', type: 'integer', defaultValue: 50, publicMin: 4, publicMax: 300, step: 5, pythonMin: 1, clampMin: 4, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Trend stack EMA period (> slow_ema).' },
+  { key: 'macro_ema', deltaKey: 'macro_ema', label: 'Macro EMA (0=off)', type: 'integer', defaultValue: 200, publicMin: 0, publicMax: 500, step: 10, pythonMin: 0, clampWhenPositive: 1, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Chart macro EMA (<= 0 disables).' },
+  { key: 'rsi_period', deltaKey: 'rsi_period', label: 'RSI Period', type: 'integer', defaultValue: 7, publicMin: 2, publicMax: 100, step: 1, pythonMin: 1, clampMin: 2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Fast RSI period (Python clamps >= 2).' },
+  { key: 'rsi_long_min', deltaKey: 'rsi_long_min', label: 'RSI Long Min', type: 'number', defaultValue: 45, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Inclusive LONG RSI floor.' },
+  { key: 'rsi_long_max', deltaKey: 'rsi_long_max', label: 'RSI Long Max', type: 'number', defaultValue: 68, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Inclusive LONG RSI ceiling.' },
+  { key: 'rsi_short_min', deltaKey: 'rsi_short_min', label: 'RSI Short Min', type: 'number', defaultValue: 32, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Inclusive SHORT RSI floor.' },
+  { key: 'rsi_short_max', deltaKey: 'rsi_short_max', label: 'RSI Short Max', type: 'number', defaultValue: 55, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Inclusive SHORT RSI ceiling.' },
+  { key: 'pullback_tol', deltaKey: 'pullback_tol', label: 'Pullback Tol', type: 'number', defaultValue: 0.0015, publicMin: 0, publicMax: 0.05, step: 0.0005, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Non-negative EMA touch tolerance.' },
+  { key: 'adx_min', deltaKey: 'adx_min', label: 'Min ADX', type: 'number', defaultValue: 16, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Minimum ADX(14) (0 still requires finite ADX).' },
+  { key: 'vol_mult', deltaKey: 'vol_mult', label: 'Volume Mult', type: 'number', defaultValue: 1.1, publicMin: 0, publicMax: 50, step: 0.05, pythonMin: 0, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Volume / SMA20 mult (<= 0 disables).' },
+  { key: 'breakout_bars', deltaKey: 'breakout_bars', label: 'Breakout Bars (0=off)', type: 'integer', defaultValue: 0, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, clampWhenPositive: 1, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Optional Donchian filter (> 0 enables).' },
+  { key: 'cost_gate_mult', deltaKey: 'cost_gate_mult', label: 'Cost Gate Multiplier', type: 'number', defaultValue: 1.2, publicMin: -100, publicMax: 1000, step: 0.1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Minimum ATR/Close relative to rt_cost (<= 0 disables).' },
+  { key: 'rt_cost', deltaKey: 'rt_cost', label: 'Round-Trip Cost Fraction', type: 'number', defaultValue: 0.0006, publicMin: 0, publicMax: 1, step: 0.0001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Scalp round-trip cost fraction.' },
+  { key: 'use_4h_trend', deltaKey: 'use_4h_trend', label: 'Use Closed 4h Trend', type: 'boolean', defaultValue: false, allowZeroToDisable: false, allowFalseToDisable: true, scope: 'MACRO_COST', description: 'Require closed 4h EMA50/200 alignment.' },
+];
+
+const SCALP_RSI4_BB_FIELDS: readonly DeltaRuleParameterContractField[] = [
+  { key: 'bb_period', deltaKey: 'bb_period', label: 'BB Period', type: 'integer', defaultValue: 20, publicMin: 5, publicMax: 200, step: 1, pythonMin: 1, clampMin: 5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Bollinger Bands period (Python clamps >= 5).' },
+  { key: 'bb_std', deltaKey: 'bb_std', label: 'BB StdDev', type: 'number', defaultValue: 2.0, publicMin: 0.5, publicMax: 10, step: 0.1, pythonExclusiveMin: 0, clampMin: 0.5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'BB StdDev (Python clamps >= 0.5).' },
+  { key: 'rsi_period', deltaKey: 'rsi_period', label: 'Fast RSI Period', type: 'integer', defaultValue: 4, publicMin: 2, publicMax: 100, step: 1, pythonMin: 1, clampMin: 2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Fast RSI period (Python clamps >= 2).' },
+  { key: 'rsi_os', deltaKey: 'rsi_os', label: 'RSI Oversold', type: 'number', defaultValue: 20, publicMin: 5, publicMax: 50, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'RSI oversold threshold on t-1/t-2.' },
+  { key: 'rsi_ob', deltaKey: 'rsi_ob', label: 'RSI Overbought', type: 'number', defaultValue: 80, publicMin: 50, publicMax: 95, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'RSI overbought threshold on t-1/t-2.' },
+  { key: 'ema_filter', deltaKey: 'ema_filter', label: 'Trend EMA (0=off)', type: 'integer', defaultValue: 200, publicMin: 0, publicMax: 500, step: 10, pythonMin: 0, clampWhenPositive: 10, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Trend EMA filter (<= 0 disables; > 0 clamps >= 10).' },
+  { key: 'adx_max', deltaKey: 'adx_max', label: 'Max ADX (100=off)', type: 'number', defaultValue: 45, publicMin: 5, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 200, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Max ADX(14) ceiling (>= 100 disables).' },
+  { key: 'bb_tol', deltaKey: 'bb_tol', label: 'Band Touch Tol', type: 'number', defaultValue: 0.001, publicMin: 0, publicMax: 0.05, step: 0.0005, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Non-negative BB touch tolerance.' },
+  { key: 'cost_gate_mult', deltaKey: 'cost_gate_mult', label: 'Cost Gate Multiplier', type: 'number', defaultValue: 1.2, publicMin: -100, publicMax: 1000, step: 0.1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Minimum ATR/Close relative to rt_cost (<= 0 disables).' },
+  { key: 'rt_cost', deltaKey: 'rt_cost', label: 'Round-Trip Cost Fraction', type: 'number', defaultValue: 0.0006, publicMin: 0, publicMax: 1, step: 0.0001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Scalp round-trip cost fraction.' },
+  { key: 'use_4h_trend', deltaKey: 'use_4h_trend', label: 'Use Closed 4h EMA100', type: 'boolean', defaultValue: false, allowZeroToDisable: false, allowFalseToDisable: true, scope: 'MACRO_COST', description: 'Require closed 4h EMA100 regime alignment (false disables).' },
+];
+
+const SCALP_VOL_BURST_FIELDS: readonly DeltaRuleParameterContractField[] = [
+  { key: 'dc_period', deltaKey: 'dc_period', label: 'Micro Range (N)', type: 'integer', defaultValue: 15, publicMin: 4, publicMax: 200, step: 1, pythonMin: 1, clampMin: 4, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Donchian breakout period (Python clamps >= 4).' },
+  { key: 'vol_mult', deltaKey: 'vol_mult', label: 'Volume Spike x', type: 'number', defaultValue: 2.0, publicMin: 0.5, publicMax: 50, step: 0.1, pythonMin: 0, clampMin: 0.5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Volume / SMA20 spike multiplier (Python clamps >= 0.5).' },
+  { key: 'body_ratio', deltaKey: 'body_ratio', label: 'Min Body Ratio', type: 'number', defaultValue: 0.55, publicMin: 0, publicMax: 1, step: 0.05, pythonMin: 0, pythonMax: 1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Min body fraction (<= 0 disables).' },
+  { key: 'adx_min', deltaKey: 'adx_min', label: 'Min ADX', type: 'number', defaultValue: 20, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Min non-falling ADX(14).' },
+  { key: 'ema_filter', deltaKey: 'ema_filter', label: 'Trend EMA (0=off)', type: 'integer', defaultValue: 50, publicMin: 0, publicMax: 500, step: 5, pythonMin: 0, clampWhenPositive: 5, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Trend EMA filter (<= 0 disables; > 0 clamps >= 5).' },
+  { key: 'squeeze_q', deltaKey: 'squeeze_q', label: 'Compression Quantile (>=1 off)', type: 'number', defaultValue: 0.7, publicMin: 0.01, publicMax: 2, step: 0.05, pythonExclusiveMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: '50-bar (min 30) Donchian width quantile (< 1.0 active).' },
+  { key: 'cost_gate_mult', deltaKey: 'cost_gate_mult', label: 'Cost Gate Multiplier', type: 'number', defaultValue: 1.5, publicMin: -100, publicMax: 1000, step: 0.1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Minimum ATR/Close relative to rt_cost (<= 0 disables).' },
+  { key: 'rt_cost', deltaKey: 'rt_cost', label: 'Round-Trip Cost Fraction', type: 'number', defaultValue: 0.0008, publicMin: 0, publicMax: 1, step: 0.0001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Scalp round-trip cost fraction.' },
+  { key: 'use_4h_trend', deltaKey: 'use_4h_trend', label: 'Use Closed 4h Trend', type: 'boolean', defaultValue: true, allowZeroToDisable: false, allowFalseToDisable: true, scope: 'MACRO_COST', description: 'Require closed 4h EMA50/200 regime alignment.' },
+];
+
+const SCALP_EMA_RIBBON_FIELDS: readonly DeltaRuleParameterContractField[] = [
+  { key: 'ema1', deltaKey: 'ema1', label: 'Ribbon EMA 1', type: 'integer', defaultValue: 8, publicMin: 2, publicMax: 100, step: 1, pythonMin: 1, clampMin: 2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Fastest ribbon EMA (Python clamps >= 2).' },
+  { key: 'ema2', deltaKey: 'ema2', label: 'Ribbon EMA 2', type: 'integer', defaultValue: 13, publicMin: 3, publicMax: 150, step: 1, pythonMin: 1, clampMin: 3, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Second ribbon EMA (> ema1).' },
+  { key: 'ema3', deltaKey: 'ema3', label: 'Ribbon EMA 3', type: 'integer', defaultValue: 21, publicMin: 4, publicMax: 200, step: 1, pythonMin: 1, clampMin: 4, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Third ribbon EMA (> ema2).' },
+  { key: 'ema4', deltaKey: 'ema4', label: 'Ribbon EMA 4', type: 'integer', defaultValue: 55, publicMin: 5, publicMax: 300, step: 5, pythonMin: 1, clampMin: 5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Anchor ribbon EMA (> ema3).' },
+  { key: 'macro_ema', deltaKey: 'macro_ema', label: 'Macro EMA (0=off)', type: 'integer', defaultValue: 200, publicMin: 0, publicMax: 500, step: 10, pythonMin: 0, clampWhenPositive: 1, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Chart macro EMA (<= 0 disables).' },
+  { key: 'adx_min', deltaKey: 'adx_min', label: 'Min ADX', type: 'number', defaultValue: 18, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Minimum ADX(14).' },
+  { key: 'vol_mult', deltaKey: 'vol_mult', label: 'Volume Mult', type: 'number', defaultValue: 1.25, publicMin: 0, publicMax: 50, step: 0.05, pythonMin: 0, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Volume / SMA20 mult (<= 0 disables).' },
+  { key: 'breakout_bars', deltaKey: 'breakout_bars', label: 'Breakout Bars (0=off)', type: 'integer', defaultValue: 0, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, clampWhenPositive: 1, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Optional Donchian breakout trigger.' },
+  { key: 'cost_gate_mult', deltaKey: 'cost_gate_mult', label: 'Cost Gate Multiplier', type: 'number', defaultValue: 1.5, publicMin: -100, publicMax: 1000, step: 0.1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Minimum ATR/Close relative to rt_cost (<= 0 disables).' },
+  { key: 'rt_cost', deltaKey: 'rt_cost', label: 'Round-Trip Cost Fraction', type: 'number', defaultValue: 0.0008, publicMin: 0, publicMax: 1, step: 0.0001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Scalp round-trip cost fraction.' },
+  { key: 'use_4h_trend', deltaKey: 'use_4h_trend', label: 'Use Closed 4h Trend', type: 'boolean', defaultValue: true, allowZeroToDisable: false, allowFalseToDisable: true, scope: 'MACRO_COST', description: 'Require closed 4h EMA50/200 regime alignment.' },
+];
+
+const MEME_LIQ_SNAPBACK_FIELDS: readonly DeltaRuleParameterContractField[] = [
+  { key: 'bb_period', deltaKey: 'bb_period', label: 'BB Period', type: 'integer', defaultValue: 20, publicMin: 5, publicMax: 200, step: 1, pythonMin: 1, clampMin: 5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Bollinger Bands period (Python clamps >= 5).' },
+  { key: 'bb_std', deltaKey: 'bb_std', label: 'BB StdDev', type: 'number', defaultValue: 2.0, publicMin: 0.5, publicMax: 10, step: 0.1, pythonExclusiveMin: 0, clampMin: 0.5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'BB StdDev (Python clamps >= 0.5).' },
+  { key: 'dc_period', deltaKey: 'dc_period', label: 'Donchian Period', type: 'integer', defaultValue: 15, publicMin: 4, publicMax: 200, step: 1, pythonMin: 1, clampMin: 4, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Donchian channel period (Python clamps >= 4).' },
+  { key: 'rsi_period', deltaKey: 'rsi_period', label: 'Fast RSI Period', type: 'integer', defaultValue: 7, publicMin: 2, publicMax: 100, step: 1, pythonMin: 1, clampMin: 2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Fast RSI period (Python clamps >= 2).' },
+  { key: 'rsi_os', deltaKey: 'rsi_os', label: 'RSI Oversold', type: 'number', defaultValue: 28, publicMin: 5, publicMax: 50, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'RSI oversold threshold.' },
+  { key: 'rsi_ob', deltaKey: 'rsi_ob', label: 'RSI Overbought', type: 'number', defaultValue: 72, publicMin: 50, publicMax: 95, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'RSI overbought threshold.' },
+  { key: 'wick_ratio', deltaKey: 'wick_ratio', label: 'Min Wick Ratio', type: 'number', defaultValue: 0.35, publicMin: 0, publicMax: 1, step: 0.05, pythonMin: 0, pythonMax: 1, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Min rejection wick fraction (0 still excludes zero-range bars).' },
+  { key: 'ema_filter', deltaKey: 'ema_filter', label: 'Trend EMA (0=off)', type: 'integer', defaultValue: 200, publicMin: 0, publicMax: 500, step: 10, pythonMin: 0, clampWhenPositive: 10, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Trend EMA filter (<= 0 disables; > 0 clamps >= 10).' },
+  { key: 'adx_max', deltaKey: 'adx_max', label: 'Max ADX (100=off)', type: 'number', defaultValue: 45, publicMin: 5, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 200, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Max ADX ceiling (>= 100 disables).' },
+  { key: 'cost_gate_mult', deltaKey: 'cost_gate_mult', label: 'Cost Gate Multiplier', type: 'number', defaultValue: 1.5, publicMin: -100, publicMax: 1000, step: 0.1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Minimum ATR/Close relative to rt_cost (<= 0 disables).' },
+  { key: 'rt_cost', deltaKey: 'rt_cost', label: 'Round-Trip Cost Fraction', type: 'number', defaultValue: 0.001, publicMin: 0, publicMax: 1, step: 0.0001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Round-trip cost fraction.' },
+  { key: 'use_4h_trend', deltaKey: 'use_4h_trend', label: 'Use Closed 4h EMA100', type: 'boolean', defaultValue: true, allowZeroToDisable: false, allowFalseToDisable: true, scope: 'MACRO_COST', description: 'Require closed 4h EMA100 regime alignment.' },
+];
+
+const MEME_PUMP_IGNITION_FIELDS: readonly DeltaRuleParameterContractField[] = [
+  { key: 'bb_period', deltaKey: 'bb_period', label: 'BB Period', type: 'integer', defaultValue: 20, publicMin: 5, publicMax: 200, step: 1, pythonMin: 1, clampMin: 5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Bollinger Bands period (Python clamps >= 5).' },
+  { key: 'bb_std', deltaKey: 'bb_std', label: 'BB StdDev', type: 'number', defaultValue: 2.0, publicMin: 0.5, publicMax: 10, step: 0.1, pythonExclusiveMin: 0, clampMin: 0.5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'BB StdDev (Python clamps >= 0.5).' },
+  { key: 'dc_period', deltaKey: 'dc_period', label: 'Breakout Bars (N)', type: 'integer', defaultValue: 15, publicMin: 4, publicMax: 200, step: 1, pythonMin: 1, clampMin: 4, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Donchian breakout period (Python clamps >= 4).' },
+  { key: 'vol_mult', deltaKey: 'vol_mult', label: 'Volume Pump x', type: 'number', defaultValue: 2.0, uiPresetDefault: 2.2, publicMin: 0.5, publicMax: 50, step: 0.1, pythonMin: 0, clampMin: 0.5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Volume / SMA20 mult (Python 2.0 clamped >= 0.5; Delta app.js preset 2.2).' },
+  { key: 'body_ratio', deltaKey: 'body_ratio', label: 'Min Body Ratio', type: 'number', defaultValue: 0.5, publicMin: 0, publicMax: 1, step: 0.05, pythonMin: 0, pythonMax: 1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Min body ratio (<= 0 disables).' },
+  { key: 'adx_min', deltaKey: 'adx_min', label: 'Min ADX', type: 'number', defaultValue: 20, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Minimum ADX(14).' },
+  { key: 'bbw_max', deltaKey: 'bbw_max', label: 'Max BBW Ceiling', type: 'number', defaultValue: 0.08, publicMin: 0.005, publicMax: 1, step: 0.005, pythonExclusiveMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Max 15-bar (min 3) prior BBW ceiling.' },
+  { key: 'squeeze_q', deltaKey: 'squeeze_q', label: 'Squeeze Quantile (>=1 off)', type: 'number', defaultValue: 0.65, publicMin: 0.01, publicMax: 2, step: 0.05, pythonExclusiveMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: '50-bar (min 25) BBW quantile (< 1.0 active).' },
+  { key: 'ema_filter', deltaKey: 'ema_filter', label: 'Trend EMA (0=off)', type: 'integer', defaultValue: 50, publicMin: 0, publicMax: 500, step: 5, pythonMin: 0, clampWhenPositive: 5, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Trend EMA filter (<= 0 disables; > 0 clamps >= 5).' },
+  { key: 'cost_gate_mult', deltaKey: 'cost_gate_mult', label: 'Cost Gate Multiplier', type: 'number', defaultValue: 1.8, publicMin: -100, publicMax: 1000, step: 0.1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Minimum ATR/Close relative to rt_cost (<= 0 disables).' },
+  { key: 'rt_cost', deltaKey: 'rt_cost', label: 'Round-Trip Cost Fraction', type: 'number', defaultValue: 0.0012, publicMin: 0, publicMax: 1, step: 0.0001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Round-trip cost fraction.' },
+  { key: 'use_4h_trend', deltaKey: 'use_4h_trend', label: 'Use Closed 4h Trend', type: 'boolean', defaultValue: true, allowZeroToDisable: false, allowFalseToDisable: true, scope: 'MACRO_COST', description: 'Require closed 4h EMA50/200 regime alignment.' },
+];
+
+const ALT_EMA_WAVE_FIELDS: readonly DeltaRuleParameterContractField[] = [
+  { key: 'fast_ema', deltaKey: 'fast_ema', label: 'Fast EMA', type: 'integer', defaultValue: 9, publicMin: 2, publicMax: 100, step: 1, pythonMin: 1, clampMin: 2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Fast EMA period (Python clamps >= 2).' },
+  { key: 'mid_ema', deltaKey: 'mid_ema', label: 'Pullback EMA', type: 'integer', defaultValue: 21, publicMin: 3, publicMax: 200, step: 1, pythonMin: 1, clampMin: 3, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Pullback EMA period (> fast_ema).' },
+  { key: 'slow_ema', deltaKey: 'slow_ema', label: 'Trend EMA', type: 'integer', defaultValue: 50, publicMin: 4, publicMax: 300, step: 5, pythonMin: 1, clampMin: 4, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Slow stack EMA period (> mid_ema).' },
+  { key: 'adx_min', deltaKey: 'adx_min', label: 'Min ADX', type: 'number', defaultValue: 18, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Minimum ADX(14).' },
+  { key: 'pullback_tol', deltaKey: 'pullback_tol', label: 'Pullback Tol', type: 'number', defaultValue: 0.003, publicMin: 0, publicMax: 0.05, step: 0.001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Non-negative EMA21 pullback tolerance.' },
+  { key: 'rsi_long_min', deltaKey: 'rsi_long_min', label: 'RSI Long Min', type: 'number', defaultValue: 42, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Inclusive LONG RSI floor.' },
+  { key: 'rsi_long_max', deltaKey: 'rsi_long_max', label: 'RSI Long Max', type: 'number', defaultValue: 65, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Inclusive LONG RSI ceiling.' },
+  { key: 'rsi_short_min', deltaKey: 'rsi_short_min', label: 'RSI Short Min', type: 'number', defaultValue: 35, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Inclusive SHORT RSI floor.' },
+  { key: 'rsi_short_max', deltaKey: 'rsi_short_max', label: 'RSI Short Max', type: 'number', defaultValue: 58, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Inclusive SHORT RSI ceiling.' },
+  { key: 'vol_mult', deltaKey: 'vol_mult', label: 'Volume Mult', type: 'number', defaultValue: 1.0, publicMin: 0, publicMax: 50, step: 0.1, pythonMin: 0, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Volume / SMA20 mult (<= 0 disables).' },
+  { key: 'cost_gate_mult', deltaKey: 'cost_gate_mult', label: 'Cost Gate Multiplier', type: 'number', defaultValue: 1.5, publicMin: -100, publicMax: 1000, step: 0.1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Minimum ATR/Close relative to rt_cost (<= 0 disables).' },
+  { key: 'rt_cost', deltaKey: 'rt_cost', label: 'Round-Trip Cost Fraction', type: 'number', defaultValue: 0.001, publicMin: 0, publicMax: 1, step: 0.0001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Round-trip cost fraction.' },
+  { key: 'use_4h_trend', deltaKey: 'use_4h_trend', label: 'Use Closed 4h Trend', type: 'boolean', defaultValue: true, allowZeroToDisable: false, allowFalseToDisable: true, scope: 'MACRO_COST', description: 'Require closed 4h EMA50/200 regime alignment.' },
+];
+
+const VOL_OBV_BREAKOUT_FIELDS: readonly DeltaRuleParameterContractField[] = [
+  { key: 'obv_span', deltaKey: 'obv_span', label: 'OBV EMA Span', type: 'integer', defaultValue: 20, publicMin: 2, publicMax: 200, step: 1, pythonMin: 1, clampMin: 2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'First-value-seeded EWM span for OBV EMA (Python clamps >= 2).' },
+  { key: 'vol_ma_period', deltaKey: 'vol_ma_period', label: 'RVOL MA Period', type: 'integer', defaultValue: 20, publicMin: 2, publicMax: 200, step: 1, pythonMin: 1, clampMin: 2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Volume SMA period (Python clamps >= 2).' },
+  { key: 'rvol_min', deltaKey: 'rvol_min', label: 'Min RVOL x', type: 'number', defaultValue: 1.3, publicMin: 0.5, publicMax: 50, step: 0.1, pythonMin: 0, clampMin: 0.5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Minimum RVOL ratio (Python clamps >= 0.5).' },
+  { key: 'ema_filter', deltaKey: 'ema_filter', label: 'Trend EMA (0=off)', type: 'integer', defaultValue: 50, publicMin: 0, publicMax: 500, step: 5, pythonMin: 0, clampWhenPositive: 5, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Trend EMA filter (<= 0 disables; > 0 clamps >= 5).' },
+  { key: 'dc_period', deltaKey: 'dc_period', label: 'Breakout Bars (0=OBV cross)', type: 'integer', defaultValue: 12, publicMin: 0, publicMax: 200, step: 1, pythonMin: 0, clampWhenPositive: 1, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Donchian / OBV rolling breakout period (0 uses OBV EMA cross; 1-2 invalid).' },
+  { key: 'adx_min', deltaKey: 'adx_min', label: 'Min ADX', type: 'number', defaultValue: 18, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Minimum ADX(14).' },
+  { key: 'body_ratio', deltaKey: 'body_ratio', label: 'Min Body Ratio', type: 'number', defaultValue: 0.4, publicMin: 0, publicMax: 1, step: 0.05, pythonMin: 0, pythonMax: 1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Min body ratio (<= 0 disables).' },
+  { key: 'cost_gate_mult', deltaKey: 'cost_gate_mult', label: 'Cost Gate Multiplier', type: 'number', defaultValue: 1.6, publicMin: -100, publicMax: 1000, step: 0.1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Minimum ATR/Close relative to rt_cost (<= 0 disables).' },
+  { key: 'rt_cost', deltaKey: 'rt_cost', label: 'Round-Trip Cost Fraction', type: 'number', defaultValue: 0.001, publicMin: 0, publicMax: 1, step: 0.0001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Round-trip cost fraction.' },
+  { key: 'use_4h_trend', deltaKey: 'use_4h_trend', label: 'Use Closed 4h Trend', type: 'boolean', defaultValue: true, allowZeroToDisable: false, allowFalseToDisable: true, scope: 'MACRO_COST', description: 'Require closed 4h EMA50/200 regime alignment.' },
+];
+
+const VOL_VWAP_EXPANSION_FIELDS: readonly DeltaRuleParameterContractField[] = [
+  { key: 'rvol_min', deltaKey: 'rvol_min', label: 'Min RVOL Burst x', type: 'number', defaultValue: 2.0, publicMin: 1.0, publicMax: 50, step: 0.1, pythonMin: 0, clampMin: 1.0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Min relative volume burst (Python clamps >= 1.0).' },
+  { key: 'vol_ma_period', deltaKey: 'vol_ma_period', label: 'RVOL MA Period', type: 'integer', defaultValue: 20, publicMin: 2, publicMax: 200, step: 1, pythonMin: 1, clampMin: 2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Volume SMA period (Python clamps >= 2).' },
+  { key: 'ema_period', deltaKey: 'ema_period', label: 'EMA Period', type: 'integer', defaultValue: 20, publicMin: 5, publicMax: 200, step: 1, pythonMin: 1, clampMin: 5, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Trigger EMA period (Python clamps >= 5).' },
+  { key: 'body_ratio', deltaKey: 'body_ratio', label: 'Min Body Ratio', type: 'number', defaultValue: 0.5, publicMin: 0, publicMax: 1, step: 0.05, pythonMin: 0, pythonMax: 1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Min body ratio (<= 0 disables).' },
+  { key: 'adx_min', deltaKey: 'adx_min', label: 'Min ADX', type: 'number', defaultValue: 20, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Minimum ADX(14).' },
+  { key: 'dc_period', deltaKey: 'dc_period', label: 'Breakout Bars (0=VWAP/EMA cross)', type: 'integer', defaultValue: 10, publicMin: 0, publicMax: 200, step: 1, pythonMin: 0, clampWhenPositive: 1, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Donchian breakout bars (0 uses VWAP/EMA cross only).' },
+  { key: 'cost_gate_mult', deltaKey: 'cost_gate_mult', label: 'Cost Gate Multiplier', type: 'number', defaultValue: 1.6, publicMin: -100, publicMax: 1000, step: 0.1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Minimum ATR/Close relative to rt_cost (<= 0 disables).' },
+  { key: 'rt_cost', deltaKey: 'rt_cost', label: 'Round-Trip Cost Fraction', type: 'number', defaultValue: 0.001, publicMin: 0, publicMax: 1, step: 0.0001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Round-trip cost fraction.' },
+  { key: 'use_4h_trend', deltaKey: 'use_4h_trend', label: 'Use Closed 4h Trend', type: 'boolean', defaultValue: true, allowZeroToDisable: false, allowFalseToDisable: true, scope: 'MACRO_COST', description: 'Require closed 4h EMA50/200 regime alignment.' },
+];
+
+const VOL_DRYUP_BREAKOUT_FIELDS: readonly DeltaRuleParameterContractField[] = [
+  { key: 'dryup_bars', deltaKey: 'dryup_bars', label: 'Dry-Up Bars', type: 'integer', defaultValue: 3, publicMin: 2, publicMax: 30, step: 1, pythonMin: 1, clampMin: 2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Prior bars averaged with min_periods=2 (Python clamps >= 2).' },
+  { key: 'dryup_max_ratio', deltaKey: 'dryup_max_ratio', label: 'Max Dry-Up RVOL', type: 'number', defaultValue: 0.65, publicMin: 0.1, publicMax: 2, step: 0.05, pythonExclusiveMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Max prior mean volume / prior SMA20.' },
+  { key: 'burst_mult', deltaKey: 'burst_mult', label: 'Impulse RVOL x', type: 'number', defaultValue: 2.4, publicMin: 1.2, publicMax: 50, step: 0.1, pythonMin: 0, clampMin: 1.2, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Minimum breakout bar RVOL (Python clamps >= 1.2).' },
+  { key: 'dc_period', deltaKey: 'dc_period', label: 'Breakout Bars (N)', type: 'integer', defaultValue: 15, publicMin: 4, publicMax: 200, step: 1, pythonMin: 1, clampMin: 4, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Donchian breakout period (Python clamps >= 4).' },
+  { key: 'body_ratio', deltaKey: 'body_ratio', label: 'Min Body Ratio', type: 'number', defaultValue: 0.45, publicMin: 0, publicMax: 1, step: 0.05, pythonMin: 0, pythonMax: 1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Min body ratio (<= 0 disables).' },
+  { key: 'adx_min', deltaKey: 'adx_min', label: 'Min ADX', type: 'number', defaultValue: 18, publicMin: 0, publicMax: 100, step: 1, pythonMin: 0, pythonMax: 100, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Minimum ADX(14).' },
+  { key: 'ema_filter', deltaKey: 'ema_filter', label: 'Trend EMA (0=off)', type: 'integer', defaultValue: 50, publicMin: 0, publicMax: 500, step: 5, pythonMin: 0, clampWhenPositive: 5, zeroMeansDisable: true, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'SIGNAL', description: 'Trend EMA filter (<= 0 disables; > 0 clamps >= 5).' },
+  { key: 'cost_gate_mult', deltaKey: 'cost_gate_mult', label: 'Cost Gate Multiplier', type: 'number', defaultValue: 1.6, publicMin: -100, publicMax: 1000, step: 0.1, allowZeroToDisable: true, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Minimum ATR/Close relative to rt_cost (<= 0 disables).' },
+  { key: 'rt_cost', deltaKey: 'rt_cost', label: 'Round-Trip Cost Fraction', type: 'number', defaultValue: 0.001, publicMin: 0, publicMax: 1, step: 0.0001, pythonMin: 0, allowZeroToDisable: false, allowFalseToDisable: false, scope: 'MACRO_COST', description: 'Round-trip cost fraction.' },
+  { key: 'use_4h_trend', deltaKey: 'use_4h_trend', label: 'Use Closed 4h Trend', type: 'boolean', defaultValue: true, allowZeroToDisable: false, allowFalseToDisable: true, scope: 'MACRO_COST', description: 'Require closed 4h EMA50/200 regime alignment.' },
+];
+
+export const DELTA_PHASE5_CUSTOM_RULE_PARAMETER_CONTRACTS: Readonly<
+  Record<DeltaPhase5CustomRuleId, DeltaRuleParameterContract<DeltaPhase5CustomRuleId>>
+> = deepCopyFreeze({
+  scalp_vwap_ema: {
+    ruleId: 'scalp_vwap_ema',
+    fields: SCALP_VWAP_EMA_FIELDS,
+    extraAliases: {
+      fastEma: 'fast_ema', slowEma: 'slow_ema', trendEma: 'trend_ema', macroEma: 'macro_ema',
+      rsiPeriod: 'rsi_period', rsiLongMin: 'rsi_long_min', rsiLongMax: 'rsi_long_max',
+      rsiShortMin: 'rsi_short_min', rsiShortMax: 'rsi_short_max',
+      pullbackTol: 'pullback_tol', adxMin: 'adx_min', volMult: 'vol_mult', breakoutBars: 'breakout_bars',
+      costGateMult: 'cost_gate_mult', rtCost: 'rt_cost', use4hTrend: 'use_4h_trend',
+    },
+  },
+  scalp_rsi4_bb: {
+    ruleId: 'scalp_rsi4_bb',
+    fields: SCALP_RSI4_BB_FIELDS,
+    extraAliases: {
+      bbPeriod: 'bb_period', bbStd: 'bb_std', rsiPeriod: 'rsi_period', rsiOs: 'rsi_os', rsiOb: 'rsi_ob',
+      emaFilter: 'ema_filter', adxMax: 'adx_max', bbTol: 'bb_tol',
+      costGateMult: 'cost_gate_mult', rtCost: 'rt_cost', use4hTrend: 'use_4h_trend',
+    },
+  },
+  scalp_vol_burst: {
+    ruleId: 'scalp_vol_burst',
+    fields: SCALP_VOL_BURST_FIELDS,
+    extraAliases: {
+      dcPeriod: 'dc_period', volMult: 'vol_mult', bodyRatio: 'body_ratio', adxMin: 'adx_min',
+      emaFilter: 'ema_filter', squeezeQ: 'squeeze_q',
+      costGateMult: 'cost_gate_mult', rtCost: 'rt_cost', use4hTrend: 'use_4h_trend',
+    },
+  },
+  scalp_ema_ribbon: {
+    ruleId: 'scalp_ema_ribbon',
+    fields: SCALP_EMA_RIBBON_FIELDS,
+    extraAliases: {
+      macroEma: 'macro_ema', adxMin: 'adx_min', volMult: 'vol_mult', breakoutBars: 'breakout_bars',
+      costGateMult: 'cost_gate_mult', rtCost: 'rt_cost', use4hTrend: 'use_4h_trend',
+    },
+  },
+  meme_liq_snapback: {
+    ruleId: 'meme_liq_snapback',
+    fields: MEME_LIQ_SNAPBACK_FIELDS,
+    extraAliases: {
+      bbPeriod: 'bb_period', bbStd: 'bb_std', dcPeriod: 'dc_period', rsiPeriod: 'rsi_period',
+      rsiOs: 'rsi_os', rsiOb: 'rsi_ob', wickRatio: 'wick_ratio', emaFilter: 'ema_filter', adxMax: 'adx_max',
+      costGateMult: 'cost_gate_mult', rtCost: 'rt_cost', use4hTrend: 'use_4h_trend',
+    },
+  },
+  meme_pump_ignition: {
+    ruleId: 'meme_pump_ignition',
+    fields: MEME_PUMP_IGNITION_FIELDS,
+    extraAliases: {
+      bbPeriod: 'bb_period', bbStd: 'bb_std', dcPeriod: 'dc_period', volMult: 'vol_mult',
+      bodyRatio: 'body_ratio', adxMin: 'adx_min', bbwMax: 'bbw_max', squeezeQ: 'squeeze_q',
+      emaFilter: 'ema_filter', costGateMult: 'cost_gate_mult', rtCost: 'rt_cost', use4hTrend: 'use_4h_trend',
+    },
+  },
+  alt_ema_wave: {
+    ruleId: 'alt_ema_wave',
+    fields: ALT_EMA_WAVE_FIELDS,
+    extraAliases: {
+      fastEma: 'fast_ema', midEma: 'mid_ema', slowEma: 'slow_ema', adxMin: 'adx_min', pullbackTol: 'pullback_tol',
+      rsiLongMin: 'rsi_long_min', rsiLongMax: 'rsi_long_max',
+      rsiShortMin: 'rsi_short_min', rsiShortMax: 'rsi_short_max', volMult: 'vol_mult',
+      costGateMult: 'cost_gate_mult', rtCost: 'rt_cost', use4hTrend: 'use_4h_trend',
+    },
+  },
+  vol_obv_breakout: {
+    ruleId: 'vol_obv_breakout',
+    fields: VOL_OBV_BREAKOUT_FIELDS,
+    extraAliases: {
+      obvSpan: 'obv_span', volMaPeriod: 'vol_ma_period', rvolMin: 'rvol_min',
+      emaFilter: 'ema_filter', dcPeriod: 'dc_period', adxMin: 'adx_min', bodyRatio: 'body_ratio',
+      costGateMult: 'cost_gate_mult', rtCost: 'rt_cost', use4hTrend: 'use_4h_trend',
+    },
+  },
+  vol_vwap_expansion: {
+    ruleId: 'vol_vwap_expansion',
+    fields: VOL_VWAP_EXPANSION_FIELDS,
+    extraAliases: {
+      rvolMin: 'rvol_min', volMaPeriod: 'vol_ma_period', emaPeriod: 'ema_period',
+      bodyRatio: 'body_ratio', adxMin: 'adx_min', dcPeriod: 'dc_period',
+      costGateMult: 'cost_gate_mult', rtCost: 'rt_cost', use4hTrend: 'use_4h_trend',
+    },
+  },
+  vol_dryup_breakout: {
+    ruleId: 'vol_dryup_breakout',
+    fields: VOL_DRYUP_BREAKOUT_FIELDS,
+    extraAliases: {
+      dryupBars: 'dryup_bars', dryupMaxRatio: 'dryup_max_ratio', burstMult: 'burst_mult',
+      dcPeriod: 'dc_period', bodyRatio: 'body_ratio', adxMin: 'adx_min', emaFilter: 'ema_filter',
+      costGateMult: 'cost_gate_mult', rtCost: 'rt_cost', use4hTrend: 'use_4h_trend',
+    },
+  },
+});
+
+export const DELTA_BUILTIN_PARAMETER_CONTRACTS: Readonly<
+  Record<DeltaBuiltinStrategyId, DeltaRuleParameterContract<DeltaBuiltinStrategyId>>
+> = deepCopyFreeze({
+  supertrend_ema_rsi: { ruleId: 'supertrend_ema_rsi', fields: [], extraAliases: {} },
+  bollinger_volume_breakout: { ruleId: 'bollinger_volume_breakout', fields: [], extraAliases: {} },
+  vwap_ema_pullback: { ruleId: 'vwap_ema_pullback', fields: [], extraAliases: {} },
+  donchian_atr_breakout: { ruleId: 'donchian_atr_breakout', fields: [], extraAliases: {} },
+  ema_macd_trend: { ruleId: 'ema_macd_trend', fields: [], extraAliases: {} },
+  keltner_squeeze_momentum: { ruleId: 'keltner_squeeze_momentum', fields: [], extraAliases: {} },
+  supertrend_donchian_trend: { ruleId: 'supertrend_donchian_trend', fields: [], extraAliases: {} },
+});
+
 export const DELTA_ALL_RULE_PARAMETER_CONTRACTS: Readonly<
   Record<DeltaAllRuleId, DeltaRuleParameterContract<DeltaAllRuleId>>
 > = deepCopyFreeze({
   ...DELTA_FOUR_RULE_PARAMETER_CONTRACTS,
   ...DELTA_PHASE4A_RULE_PARAMETER_CONTRACTS,
   ...DELTA_PHASE4B_RULE_PARAMETER_CONTRACTS,
+  ...DELTA_PHASE5_CUSTOM_RULE_PARAMETER_CONTRACTS,
+  ...DELTA_BUILTIN_PARAMETER_CONTRACTS,
 });
 
 /**
@@ -1379,6 +1659,58 @@ export function normalizeDeltaRuleFromContract<T extends Readonly<Record<string,
       throw new Error(`PUBLIC_CATALOG_PARAM_RELATION(${ruleId}): slow_ema (${slow}) must be > fast_ema (${fast})`);
     }
     out['slow_ema'] = Math.max(fast + 1, slow);
+  } else if (ruleId === 'scalp_vwap_ema') {
+    const fast = out['fast_ema'] as number;
+    const rawSlow = out['slow_ema'] as number;
+    const rawTrend = out['trend_ema'] as number;
+    if (mode === 'PUBLIC_CATALOG') {
+      if (rawSlow <= fast) {
+        throw new Error(`PUBLIC_CATALOG_PARAM_RELATION(scalp_vwap_ema): slow_ema (${rawSlow}) must be > fast_ema (${fast})`);
+      }
+      if (rawTrend <= rawSlow) {
+        throw new Error(`PUBLIC_CATALOG_PARAM_RELATION(scalp_vwap_ema): trend_ema (${rawTrend}) must be > slow_ema (${rawSlow})`);
+      }
+    }
+    const slow = Math.max(fast + 1, rawSlow);
+    out['slow_ema'] = slow;
+    out['trend_ema'] = Math.max(slow + 1, rawTrend);
+  } else if (ruleId === 'scalp_ema_ribbon') {
+    const e1 = out['ema1'] as number;
+    const raw2 = out['ema2'] as number;
+    const raw3 = out['ema3'] as number;
+    const raw4 = out['ema4'] as number;
+    if (mode === 'PUBLIC_CATALOG') {
+      if (raw2 <= e1 || raw3 <= raw2 || raw4 <= raw3) {
+        throw new Error(
+          `PUBLIC_CATALOG_PARAM_RELATION(scalp_ema_ribbon): requires ema1 (${e1}) < ema2 (${raw2}) < ema3 (${raw3}) < ema4 (${raw4})`,
+        );
+      }
+    }
+    const e2 = Math.max(e1 + 1, raw2);
+    const e3 = Math.max(e2 + 1, raw3);
+    out['ema2'] = e2;
+    out['ema3'] = e3;
+    out['ema4'] = Math.max(e3 + 1, raw4);
+  } else if (ruleId === 'alt_ema_wave') {
+    const fast = out['fast_ema'] as number;
+    const rawMid = out['mid_ema'] as number;
+    const rawSlow = out['slow_ema'] as number;
+    if (mode === 'PUBLIC_CATALOG') {
+      if (rawMid <= fast || rawSlow <= rawMid) {
+        throw new Error(
+          `PUBLIC_CATALOG_PARAM_RELATION(alt_ema_wave): requires fast_ema (${fast}) < mid_ema (${rawMid}) < slow_ema (${rawSlow})`,
+        );
+      }
+    }
+    const mid = Math.max(fast + 1, rawMid);
+    out['mid_ema'] = mid;
+    out['slow_ema'] = Math.max(mid + 1, rawSlow);
+  } else if (ruleId === 'vol_obv_breakout') {
+    const dc = out['dc_period'] as number;
+    if (dc > 0 && dc < 3) {
+      const prefix = mode === 'PUBLIC_CATALOG' ? 'PUBLIC_CATALOG_PARAM_OUT_OF_RANGE' : 'INVALID_DELTA_PARAM';
+      throw new Error(`${prefix}(dc_period): ${dc} must be 0 or >= 3 (Python rolling min_periods=3)`);
+    }
   } else if (ruleId === 'session_orb_breakout') {
     const start = out['session_start_utc'] as number;
     const end = out['session_end_utc'] as number;

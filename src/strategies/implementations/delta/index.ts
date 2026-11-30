@@ -119,7 +119,121 @@ import {
   type DeltaSessionOrbIndicators,
   type DeltaSessionOrbParams,
 } from './session-orb-breakout';
-import type { DeltaPhase4aRuleId, DeltaPhase4bRuleId } from '../../core/delta-parameter-contracts';
+import type {
+  DeltaBuiltinStrategyId,
+  DeltaPhase4aRuleId,
+  DeltaPhase4bRuleId,
+  DeltaPhase5CustomRuleId,
+} from '../../core/delta-parameter-contracts';
+import {
+  DELTA_ALT_EMA_WAVE_RULE_ID,
+  DELTA_ALT_EMA_WAVE_TEMPLATE_ID,
+  DELTA_ALT_EMA_WAVE_VERSION,
+  createDeltaAltEmaWaveIncrementalEvaluator,
+  evaluateDeltaAltEmaWaveStrategy,
+  normalizeDeltaAltEmaWaveParams,
+  type DeltaAltEmaWaveIndicators,
+  type DeltaAltEmaWaveParams,
+} from './alt-ema-wave';
+import {
+  DELTA_BUILTIN_STRATEGY_IDS,
+  DELTA_BUILTIN_VERSION,
+  createDeltaBuiltinIncrementalEvaluator,
+  evaluateDeltaBuiltinStrategy,
+  normalizeDeltaBuiltinParams,
+  type DeltaBuiltinIndicators,
+  type DeltaBuiltinStrategyParams,
+} from './delta-builtins';
+import {
+  DELTA_MEME_LIQ_SNAPBACK_RULE_ID,
+  DELTA_MEME_LIQ_SNAPBACK_TEMPLATE_ID,
+  DELTA_MEME_LIQ_SNAPBACK_VERSION,
+  createDeltaMemeLiqSnapbackIncrementalEvaluator,
+  evaluateDeltaMemeLiqSnapbackStrategy,
+  normalizeDeltaMemeLiqSnapbackParams,
+  type DeltaMemeLiqSnapbackIndicators,
+  type DeltaMemeLiqSnapbackParams,
+} from './meme-liq-snapback';
+import {
+  DELTA_MEME_PUMP_IGNITION_RULE_ID,
+  DELTA_MEME_PUMP_IGNITION_TEMPLATE_ID,
+  DELTA_MEME_PUMP_IGNITION_VERSION,
+  createDeltaMemePumpIgnitionIncrementalEvaluator,
+  evaluateDeltaMemePumpIgnitionStrategy,
+  normalizeDeltaMemePumpIgnitionParams,
+  type DeltaMemePumpIgnitionIndicators,
+  type DeltaMemePumpIgnitionParams,
+} from './meme-pump-ignition';
+import {
+  DELTA_SCALP_EMA_RIBBON_RULE_ID,
+  DELTA_SCALP_EMA_RIBBON_TEMPLATE_ID,
+  DELTA_SCALP_EMA_RIBBON_VERSION,
+  createDeltaScalpEmaRibbonIncrementalEvaluator,
+  evaluateDeltaScalpEmaRibbonStrategy,
+  normalizeDeltaScalpEmaRibbonParams,
+  type DeltaScalpEmaRibbonIndicators,
+  type DeltaScalpEmaRibbonParams,
+} from './scalp-ema-ribbon';
+import {
+  DELTA_SCALP_RSI4_BB_RULE_ID,
+  DELTA_SCALP_RSI4_BB_TEMPLATE_ID,
+  DELTA_SCALP_RSI4_BB_VERSION,
+  createDeltaScalpRsi4BbIncrementalEvaluator,
+  evaluateDeltaScalpRsi4BbStrategy,
+  normalizeDeltaScalpRsi4BbParams,
+  type DeltaScalpRsi4BbIndicators,
+  type DeltaScalpRsi4BbParams,
+} from './scalp-rsi4-bb';
+import {
+  DELTA_SCALP_VOL_BURST_RULE_ID,
+  DELTA_SCALP_VOL_BURST_TEMPLATE_ID,
+  DELTA_SCALP_VOL_BURST_VERSION,
+  createDeltaScalpVolBurstIncrementalEvaluator,
+  evaluateDeltaScalpVolBurstStrategy,
+  normalizeDeltaScalpVolBurstParams,
+  type DeltaScalpVolBurstIndicators,
+  type DeltaScalpVolBurstParams,
+} from './scalp-vol-burst';
+import {
+  DELTA_SCALP_VWAP_EMA_RULE_ID,
+  DELTA_SCALP_VWAP_EMA_TEMPLATE_ID,
+  DELTA_SCALP_VWAP_EMA_VERSION,
+  createDeltaScalpVwapEmaIncrementalEvaluator,
+  evaluateDeltaScalpVwapEmaStrategy,
+  normalizeDeltaScalpVwapEmaParams,
+  type DeltaScalpVwapEmaIndicators,
+  type DeltaScalpVwapEmaParams,
+} from './scalp-vwap-ema';
+import {
+  DELTA_VOL_DRYUP_BREAKOUT_RULE_ID,
+  DELTA_VOL_DRYUP_BREAKOUT_TEMPLATE_ID,
+  DELTA_VOL_DRYUP_BREAKOUT_VERSION,
+  createDeltaVolDryupBreakoutIncrementalEvaluator,
+  evaluateDeltaVolDryupBreakoutStrategy,
+  normalizeDeltaVolDryupBreakoutParams,
+  type DeltaVolDryupBreakoutIndicators,
+  type DeltaVolDryupBreakoutParams,
+} from './vol-dryup-breakout';
+import {
+  DELTA_VOL_OBV_BREAKOUT_RULE_ID,
+  DELTA_VOL_OBV_BREAKOUT_TEMPLATE_ID,
+  DELTA_VOL_OBV_BREAKOUT_VERSION,
+  createDeltaVolObvBreakoutIncrementalEvaluator,
+  evaluateDeltaVolObvBreakoutStrategy,
+  normalizeDeltaVolObvBreakoutParams,
+  type DeltaVolObvBreakoutIndicators,
+  type DeltaVolObvBreakoutParams,
+} from './vol-obv-breakout';
+import {
+  DELTA_VOL_VWAP_EXPANSION_RULE_ID,
+  DELTA_VOL_VWAP_EXPANSION_TEMPLATE_ID,
+  DELTA_VOL_VWAP_EXPANSION_VERSION,
+  createDeltaVolVwapExpansionIncrementalEvaluator,
+  evaluateDeltaVolVwapExpansionStrategy,
+  normalizeDeltaVolVwapExpansionParams,
+  type DeltaVolVwapExpansionIndicators,
+  type DeltaVolVwapExpansionParams,
+} from './vol-vwap-expansion';
 import {
   DELTA_BB_RSI_SNAPBACK_RULE_ID,
   DELTA_BB_RSI_SNAPBACK_TEMPLATE_ID,
@@ -235,6 +349,17 @@ export * from './keltner-momentum';
 export * from './ema-pullback-scalp';
 export * from './bb-rsi-snapback';
 export * from './vwap-st-burst';
+export * from './scalp-vwap-ema';
+export * from './scalp-rsi4-bb';
+export * from './scalp-vol-burst';
+export * from './scalp-ema-ribbon';
+export * from './meme-liq-snapback';
+export * from './meme-pump-ignition';
+export * from './alt-ema-wave';
+export * from './vol-obv-breakout';
+export * from './vol-vwap-expansion';
+export * from './vol-dryup-breakout';
+export * from './delta-builtins';
 
 export interface DeltaV2ExecutionPolicyContract {
   readonly holdSignalOnZeroRequired: true;
@@ -280,7 +405,12 @@ type DeltaV2Parameters<T extends Readonly<Record<string, unknown>>> = Readonly<T
   readonly timeframeMinutes: number;
 };
 
-type DeltaAllOfflineRuleId = DeltaStrategyRuleId | DeltaPhase4aRuleId | DeltaPhase4bRuleId;
+type DeltaAllOfflineRuleId =
+  | DeltaStrategyRuleId
+  | DeltaPhase4aRuleId
+  | DeltaPhase4bRuleId
+  | DeltaPhase5CustomRuleId
+  | DeltaBuiltinStrategyId;
 
 interface DeltaRuleSpec<TParams extends Readonly<Record<string, unknown>>> {
   readonly definitionId: string;
@@ -556,6 +686,179 @@ const DELTA_PHASE4B_RULE_SPECS: Readonly<
   },
 };
 
+function makePhase5CustomRuleSpec(
+  definitionId: string,
+  ruleId: DeltaPhase5CustomRuleId,
+  version: DeltaStrategyVersion,
+  normalizeRuleParams: (raw: unknown) => Record<string, unknown>,
+  createIncremental: (
+    raw: unknown,
+    tfMin: number,
+    options?: DeltaIncrementalEvaluatorOptions,
+  ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+): DeltaRuleSpec<Record<string, unknown>> {
+  return {
+    definitionId,
+    templateId: ruleId,
+    ruleId,
+    version,
+    executionPolicy: DELTA_V2_OFFLINE_EXECUTION_POLICY,
+    normalizeRuleParams,
+    createIncremental,
+  };
+}
+
+const DELTA_PHASE5_CUSTOM_RULE_SPECS: Readonly<
+  Record<DeltaPhase5CustomRuleId, DeltaRuleSpec<Record<string, unknown>>>
+> = {
+  [DELTA_SCALP_VWAP_EMA_TEMPLATE_ID]: makePhase5CustomRuleSpec(
+    'SCALP_VWAP_EMA',
+    DELTA_SCALP_VWAP_EMA_RULE_ID,
+    DELTA_SCALP_VWAP_EMA_VERSION,
+    normalizeDeltaScalpVwapEmaParams as (raw: unknown) => Record<string, unknown>,
+    createDeltaScalpVwapEmaIncrementalEvaluator as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  ),
+  [DELTA_SCALP_RSI4_BB_TEMPLATE_ID]: makePhase5CustomRuleSpec(
+    'SCALP_RSI4_BB',
+    DELTA_SCALP_RSI4_BB_RULE_ID,
+    DELTA_SCALP_RSI4_BB_VERSION,
+    normalizeDeltaScalpRsi4BbParams as (raw: unknown) => Record<string, unknown>,
+    createDeltaScalpRsi4BbIncrementalEvaluator as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  ),
+  [DELTA_SCALP_VOL_BURST_TEMPLATE_ID]: makePhase5CustomRuleSpec(
+    'SCALP_VOL_BURST',
+    DELTA_SCALP_VOL_BURST_RULE_ID,
+    DELTA_SCALP_VOL_BURST_VERSION,
+    normalizeDeltaScalpVolBurstParams as (raw: unknown) => Record<string, unknown>,
+    createDeltaScalpVolBurstIncrementalEvaluator as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  ),
+  [DELTA_SCALP_EMA_RIBBON_TEMPLATE_ID]: makePhase5CustomRuleSpec(
+    'SCALP_EMA_RIBBON',
+    DELTA_SCALP_EMA_RIBBON_RULE_ID,
+    DELTA_SCALP_EMA_RIBBON_VERSION,
+    normalizeDeltaScalpEmaRibbonParams as (raw: unknown) => Record<string, unknown>,
+    createDeltaScalpEmaRibbonIncrementalEvaluator as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  ),
+  [DELTA_MEME_LIQ_SNAPBACK_TEMPLATE_ID]: makePhase5CustomRuleSpec(
+    'MEME_LIQ_SNAPBACK',
+    DELTA_MEME_LIQ_SNAPBACK_RULE_ID,
+    DELTA_MEME_LIQ_SNAPBACK_VERSION,
+    normalizeDeltaMemeLiqSnapbackParams as (raw: unknown) => Record<string, unknown>,
+    createDeltaMemeLiqSnapbackIncrementalEvaluator as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  ),
+  [DELTA_MEME_PUMP_IGNITION_TEMPLATE_ID]: makePhase5CustomRuleSpec(
+    'MEME_PUMP_IGNITION',
+    DELTA_MEME_PUMP_IGNITION_RULE_ID,
+    DELTA_MEME_PUMP_IGNITION_VERSION,
+    normalizeDeltaMemePumpIgnitionParams as (raw: unknown) => Record<string, unknown>,
+    createDeltaMemePumpIgnitionIncrementalEvaluator as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  ),
+  [DELTA_ALT_EMA_WAVE_TEMPLATE_ID]: makePhase5CustomRuleSpec(
+    'ALT_EMA_WAVE',
+    DELTA_ALT_EMA_WAVE_RULE_ID,
+    DELTA_ALT_EMA_WAVE_VERSION,
+    normalizeDeltaAltEmaWaveParams as (raw: unknown) => Record<string, unknown>,
+    createDeltaAltEmaWaveIncrementalEvaluator as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  ),
+  [DELTA_VOL_OBV_BREAKOUT_TEMPLATE_ID]: makePhase5CustomRuleSpec(
+    'VOL_OBV_BREAKOUT',
+    DELTA_VOL_OBV_BREAKOUT_RULE_ID,
+    DELTA_VOL_OBV_BREAKOUT_VERSION,
+    normalizeDeltaVolObvBreakoutParams as (raw: unknown) => Record<string, unknown>,
+    createDeltaVolObvBreakoutIncrementalEvaluator as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  ),
+  [DELTA_VOL_VWAP_EXPANSION_TEMPLATE_ID]: makePhase5CustomRuleSpec(
+    'VOL_VWAP_EXPANSION',
+    DELTA_VOL_VWAP_EXPANSION_RULE_ID,
+    DELTA_VOL_VWAP_EXPANSION_VERSION,
+    normalizeDeltaVolVwapExpansionParams as (raw: unknown) => Record<string, unknown>,
+    createDeltaVolVwapExpansionIncrementalEvaluator as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  ),
+  [DELTA_VOL_DRYUP_BREAKOUT_TEMPLATE_ID]: makePhase5CustomRuleSpec(
+    'VOL_DRYUP_BREAKOUT',
+    DELTA_VOL_DRYUP_BREAKOUT_RULE_ID,
+    DELTA_VOL_DRYUP_BREAKOUT_VERSION,
+    normalizeDeltaVolDryupBreakoutParams as (raw: unknown) => Record<string, unknown>,
+    createDeltaVolDryupBreakoutIncrementalEvaluator as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  ),
+};
+
+function makeBuiltinRuleSpec(
+  builtinId: DeltaBuiltinStrategyId,
+): DeltaRuleSpec<Record<string, unknown>> {
+  return {
+    definitionId: builtinId.toUpperCase(),
+    templateId: builtinId,
+    ruleId: builtinId,
+    version: DELTA_BUILTIN_VERSION,
+    executionPolicy: DELTA_V2_OFFLINE_EXECUTION_POLICY,
+    normalizeRuleParams: (raw: unknown) => normalizeDeltaBuiltinParams(builtinId, raw) as Record<string, unknown>,
+    createIncremental: ((raw: unknown, tfMin: number, options?: DeltaIncrementalEvaluatorOptions) =>
+      createDeltaBuiltinIncrementalEvaluator(
+        builtinId,
+        raw,
+        tfMin,
+        options,
+      )) as (
+      raw: unknown,
+      tfMin: number,
+      options?: DeltaIncrementalEvaluatorOptions,
+    ) => DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>,
+  };
+}
+
+const DELTA_BUILTIN_RULE_SPECS: Readonly<
+  Record<DeltaBuiltinStrategyId, DeltaRuleSpec<Record<string, unknown>>>
+> = {
+  supertrend_ema_rsi: makeBuiltinRuleSpec('supertrend_ema_rsi'),
+  bollinger_volume_breakout: makeBuiltinRuleSpec('bollinger_volume_breakout'),
+  vwap_ema_pullback: makeBuiltinRuleSpec('vwap_ema_pullback'),
+  donchian_atr_breakout: makeBuiltinRuleSpec('donchian_atr_breakout'),
+  ema_macd_trend: makeBuiltinRuleSpec('ema_macd_trend'),
+  keltner_squeeze_momentum: makeBuiltinRuleSpec('keltner_squeeze_momentum'),
+  supertrend_donchian_trend: makeBuiltinRuleSpec('supertrend_donchian_trend'),
+};
+
 function normalizeDeltaKernelParameters<T extends Readonly<Record<string, unknown>>>(
   normalizeRuleParams: (raw: unknown) => T,
   raw: unknown,
@@ -633,7 +936,8 @@ class DeltaV2StrategyKernel<T extends Readonly<Record<string, unknown>>> extends
       rawSignal: res.signal,
       entryEvent: res.entryEvent,
       exitEvent: res.exitEvent,
-      requestsPositionExit: false,
+      requestsPositionExit: res.requestsPositionExit,
+      ...(res.exitSignal !== undefined ? { exitSignal: res.exitSignal } : {}),
       rawCondLong: res.rawCondLong,
       rawCondShort: res.rawCondShort,
       condLong: res.condLong,
@@ -822,10 +1126,69 @@ export const DELTA_PHASE4B_STRATEGY_DEFINITIONS = Object.freeze({
   ) as StrategyDefinition<DeltaV2Parameters<DeltaVwapStBurstParams>>,
 });
 
+export const DELTA_PHASE5_CUSTOM_STRATEGY_DEFINITIONS = Object.freeze({
+  [DELTA_SCALP_VWAP_EMA_TEMPLATE_ID]: buildDeltaStrategyDefinition(
+    DELTA_PHASE5_CUSTOM_RULE_SPECS[DELTA_SCALP_VWAP_EMA_TEMPLATE_ID],
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaScalpVwapEmaParams>>,
+  [DELTA_SCALP_RSI4_BB_TEMPLATE_ID]: buildDeltaStrategyDefinition(
+    DELTA_PHASE5_CUSTOM_RULE_SPECS[DELTA_SCALP_RSI4_BB_TEMPLATE_ID],
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaScalpRsi4BbParams>>,
+  [DELTA_SCALP_VOL_BURST_TEMPLATE_ID]: buildDeltaStrategyDefinition(
+    DELTA_PHASE5_CUSTOM_RULE_SPECS[DELTA_SCALP_VOL_BURST_TEMPLATE_ID],
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaScalpVolBurstParams>>,
+  [DELTA_SCALP_EMA_RIBBON_TEMPLATE_ID]: buildDeltaStrategyDefinition(
+    DELTA_PHASE5_CUSTOM_RULE_SPECS[DELTA_SCALP_EMA_RIBBON_TEMPLATE_ID],
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaScalpEmaRibbonParams>>,
+  [DELTA_MEME_LIQ_SNAPBACK_TEMPLATE_ID]: buildDeltaStrategyDefinition(
+    DELTA_PHASE5_CUSTOM_RULE_SPECS[DELTA_MEME_LIQ_SNAPBACK_TEMPLATE_ID],
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaMemeLiqSnapbackParams>>,
+  [DELTA_MEME_PUMP_IGNITION_TEMPLATE_ID]: buildDeltaStrategyDefinition(
+    DELTA_PHASE5_CUSTOM_RULE_SPECS[DELTA_MEME_PUMP_IGNITION_TEMPLATE_ID],
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaMemePumpIgnitionParams>>,
+  [DELTA_ALT_EMA_WAVE_TEMPLATE_ID]: buildDeltaStrategyDefinition(
+    DELTA_PHASE5_CUSTOM_RULE_SPECS[DELTA_ALT_EMA_WAVE_TEMPLATE_ID],
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaAltEmaWaveParams>>,
+  [DELTA_VOL_OBV_BREAKOUT_TEMPLATE_ID]: buildDeltaStrategyDefinition(
+    DELTA_PHASE5_CUSTOM_RULE_SPECS[DELTA_VOL_OBV_BREAKOUT_TEMPLATE_ID],
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaVolObvBreakoutParams>>,
+  [DELTA_VOL_VWAP_EXPANSION_TEMPLATE_ID]: buildDeltaStrategyDefinition(
+    DELTA_PHASE5_CUSTOM_RULE_SPECS[DELTA_VOL_VWAP_EXPANSION_TEMPLATE_ID],
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaVolVwapExpansionParams>>,
+  [DELTA_VOL_DRYUP_BREAKOUT_TEMPLATE_ID]: buildDeltaStrategyDefinition(
+    DELTA_PHASE5_CUSTOM_RULE_SPECS[DELTA_VOL_DRYUP_BREAKOUT_TEMPLATE_ID],
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaVolDryupBreakoutParams>>,
+});
+
+export const DELTA_BUILTIN_STRATEGY_DEFINITIONS = Object.freeze({
+  supertrend_ema_rsi: buildDeltaStrategyDefinition(
+    DELTA_BUILTIN_RULE_SPECS.supertrend_ema_rsi,
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaBuiltinStrategyParams>>,
+  bollinger_volume_breakout: buildDeltaStrategyDefinition(
+    DELTA_BUILTIN_RULE_SPECS.bollinger_volume_breakout,
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaBuiltinStrategyParams>>,
+  vwap_ema_pullback: buildDeltaStrategyDefinition(
+    DELTA_BUILTIN_RULE_SPECS.vwap_ema_pullback,
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaBuiltinStrategyParams>>,
+  donchian_atr_breakout: buildDeltaStrategyDefinition(
+    DELTA_BUILTIN_RULE_SPECS.donchian_atr_breakout,
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaBuiltinStrategyParams>>,
+  ema_macd_trend: buildDeltaStrategyDefinition(
+    DELTA_BUILTIN_RULE_SPECS.ema_macd_trend,
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaBuiltinStrategyParams>>,
+  keltner_squeeze_momentum: buildDeltaStrategyDefinition(
+    DELTA_BUILTIN_RULE_SPECS.keltner_squeeze_momentum,
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaBuiltinStrategyParams>>,
+  supertrend_donchian_trend: buildDeltaStrategyDefinition(
+    DELTA_BUILTIN_RULE_SPECS.supertrend_donchian_trend,
+  ) as StrategyDefinition<DeltaV2Parameters<DeltaBuiltinStrategyParams>>,
+});
+
 export const DELTA_OFFLINE_STRATEGY_DEFINITIONS = Object.freeze({
   ...DELTA_V2_STRATEGY_DEFINITIONS,
   ...DELTA_PHASE4A_STRATEGY_DEFINITIONS,
   ...DELTA_PHASE4B_STRATEGY_DEFINITIONS,
+  ...DELTA_PHASE5_CUSTOM_STRATEGY_DEFINITIONS,
+  ...DELTA_BUILTIN_STRATEGY_DEFINITIONS,
 });
 
 export type DeltaPhase4aStrategyEvalResult =
@@ -937,10 +1300,92 @@ export type DeltaPhase4bStrategyEvalResult =
       typeof DELTA_VWAP_ST_BURST_VERSION
     >;
 
+export type DeltaPhase5CustomStrategyEvalResult =
+  | DeltaStrategyEvaluationResult<
+      DeltaScalpVwapEmaParams,
+      DeltaScalpVwapEmaIndicators,
+      typeof DELTA_SCALP_VWAP_EMA_TEMPLATE_ID,
+      typeof DELTA_SCALP_VWAP_EMA_RULE_ID,
+      typeof DELTA_SCALP_VWAP_EMA_VERSION
+    >
+  | DeltaStrategyEvaluationResult<
+      DeltaScalpRsi4BbParams,
+      DeltaScalpRsi4BbIndicators,
+      typeof DELTA_SCALP_RSI4_BB_TEMPLATE_ID,
+      typeof DELTA_SCALP_RSI4_BB_RULE_ID,
+      typeof DELTA_SCALP_RSI4_BB_VERSION
+    >
+  | DeltaStrategyEvaluationResult<
+      DeltaScalpVolBurstParams,
+      DeltaScalpVolBurstIndicators,
+      typeof DELTA_SCALP_VOL_BURST_TEMPLATE_ID,
+      typeof DELTA_SCALP_VOL_BURST_RULE_ID,
+      typeof DELTA_SCALP_VOL_BURST_VERSION
+    >
+  | DeltaStrategyEvaluationResult<
+      DeltaScalpEmaRibbonParams,
+      DeltaScalpEmaRibbonIndicators,
+      typeof DELTA_SCALP_EMA_RIBBON_TEMPLATE_ID,
+      typeof DELTA_SCALP_EMA_RIBBON_RULE_ID,
+      typeof DELTA_SCALP_EMA_RIBBON_VERSION
+    >
+  | DeltaStrategyEvaluationResult<
+      DeltaMemeLiqSnapbackParams,
+      DeltaMemeLiqSnapbackIndicators,
+      typeof DELTA_MEME_LIQ_SNAPBACK_TEMPLATE_ID,
+      typeof DELTA_MEME_LIQ_SNAPBACK_RULE_ID,
+      typeof DELTA_MEME_LIQ_SNAPBACK_VERSION
+    >
+  | DeltaStrategyEvaluationResult<
+      DeltaMemePumpIgnitionParams,
+      DeltaMemePumpIgnitionIndicators,
+      typeof DELTA_MEME_PUMP_IGNITION_TEMPLATE_ID,
+      typeof DELTA_MEME_PUMP_IGNITION_RULE_ID,
+      typeof DELTA_MEME_PUMP_IGNITION_VERSION
+    >
+  | DeltaStrategyEvaluationResult<
+      DeltaAltEmaWaveParams,
+      DeltaAltEmaWaveIndicators,
+      typeof DELTA_ALT_EMA_WAVE_TEMPLATE_ID,
+      typeof DELTA_ALT_EMA_WAVE_RULE_ID,
+      typeof DELTA_ALT_EMA_WAVE_VERSION
+    >
+  | DeltaStrategyEvaluationResult<
+      DeltaVolObvBreakoutParams,
+      DeltaVolObvBreakoutIndicators,
+      typeof DELTA_VOL_OBV_BREAKOUT_TEMPLATE_ID,
+      typeof DELTA_VOL_OBV_BREAKOUT_RULE_ID,
+      typeof DELTA_VOL_OBV_BREAKOUT_VERSION
+    >
+  | DeltaStrategyEvaluationResult<
+      DeltaVolVwapExpansionParams,
+      DeltaVolVwapExpansionIndicators,
+      typeof DELTA_VOL_VWAP_EXPANSION_TEMPLATE_ID,
+      typeof DELTA_VOL_VWAP_EXPANSION_RULE_ID,
+      typeof DELTA_VOL_VWAP_EXPANSION_VERSION
+    >
+  | DeltaStrategyEvaluationResult<
+      DeltaVolDryupBreakoutParams,
+      DeltaVolDryupBreakoutIndicators,
+      typeof DELTA_VOL_DRYUP_BREAKOUT_TEMPLATE_ID,
+      typeof DELTA_VOL_DRYUP_BREAKOUT_RULE_ID,
+      typeof DELTA_VOL_DRYUP_BREAKOUT_VERSION
+    >;
+
+export type DeltaBuiltinStrategyEvalResult = DeltaStrategyEvaluationResult<
+  DeltaBuiltinStrategyParams,
+  DeltaBuiltinIndicators,
+  DeltaBuiltinStrategyId,
+  DeltaBuiltinStrategyId,
+  typeof DELTA_BUILTIN_VERSION
+>;
+
 export type DeltaOfflineStrategyEvalResult =
   | DeltaFourStrategyEvalResult
   | DeltaPhase4aStrategyEvalResult
-  | DeltaPhase4bStrategyEvalResult;
+  | DeltaPhase4bStrategyEvalResult
+  | DeltaPhase5CustomStrategyEvalResult
+  | DeltaBuiltinStrategyEvalResult;
 
 /**
  * Approved offline batch evaluation entrypoint for the seven Phase 4A Delta strategies.
@@ -1127,6 +1572,131 @@ export function createDeltaPhase4bIncrementalEvaluator(
   }
 }
 
+/**
+ * Approved offline batch evaluation entrypoint for the ten Phase 5 Delta custom strategies.
+ */
+export function evaluateDeltaPhase5CustomStrategy(
+  ruleId: DeltaPhase5CustomRuleId,
+  candles: readonly DeltaCandle[],
+  rawParams: unknown,
+  options: DeltaStrategyEvaluationOptions,
+): DeltaPhase5CustomStrategyEvalResult {
+  switch (ruleId) {
+    case DELTA_SCALP_VWAP_EMA_RULE_ID:
+      return evaluateDeltaScalpVwapEmaStrategy(candles, rawParams, options);
+    case DELTA_SCALP_RSI4_BB_RULE_ID:
+      return evaluateDeltaScalpRsi4BbStrategy(candles, rawParams, options);
+    case DELTA_SCALP_VOL_BURST_RULE_ID:
+      return evaluateDeltaScalpVolBurstStrategy(candles, rawParams, options);
+    case DELTA_SCALP_EMA_RIBBON_RULE_ID:
+      return evaluateDeltaScalpEmaRibbonStrategy(candles, rawParams, options);
+    case DELTA_MEME_LIQ_SNAPBACK_RULE_ID:
+      return evaluateDeltaMemeLiqSnapbackStrategy(candles, rawParams, options);
+    case DELTA_MEME_PUMP_IGNITION_RULE_ID:
+      return evaluateDeltaMemePumpIgnitionStrategy(candles, rawParams, options);
+    case DELTA_ALT_EMA_WAVE_RULE_ID:
+      return evaluateDeltaAltEmaWaveStrategy(candles, rawParams, options);
+    case DELTA_VOL_OBV_BREAKOUT_RULE_ID:
+      return evaluateDeltaVolObvBreakoutStrategy(candles, rawParams, options);
+    case DELTA_VOL_VWAP_EXPANSION_RULE_ID:
+      return evaluateDeltaVolVwapExpansionStrategy(candles, rawParams, options);
+    case DELTA_VOL_DRYUP_BREAKOUT_RULE_ID:
+      return evaluateDeltaVolDryupBreakoutStrategy(candles, rawParams, options);
+  }
+}
+
+/**
+ * Approved offline incremental evaluation factory for the ten Phase 5 Delta custom strategies.
+ */
+export function createDeltaPhase5CustomIncrementalEvaluator(
+  ruleId: DeltaPhase5CustomRuleId,
+  rawParams: unknown,
+  timeframeMinutes: number,
+  options?: DeltaIncrementalEvaluatorOptions,
+): DeltaIncrementalEvaluator<
+  Record<string, unknown>,
+  DeltaPhase5CustomRuleId,
+  DeltaPhase5CustomRuleId,
+  '1.0.0'
+> {
+  switch (ruleId) {
+    case DELTA_SCALP_VWAP_EMA_RULE_ID:
+      return createDeltaScalpVwapEmaIncrementalEvaluator(rawParams, timeframeMinutes, options) as DeltaIncrementalEvaluator<
+        Record<string, unknown>,
+        DeltaPhase5CustomRuleId,
+        DeltaPhase5CustomRuleId,
+        '1.0.0'
+      >;
+    case DELTA_SCALP_RSI4_BB_RULE_ID:
+      return createDeltaScalpRsi4BbIncrementalEvaluator(rawParams, timeframeMinutes, options) as DeltaIncrementalEvaluator<
+        Record<string, unknown>,
+        DeltaPhase5CustomRuleId,
+        DeltaPhase5CustomRuleId,
+        '1.0.0'
+      >;
+    case DELTA_SCALP_VOL_BURST_RULE_ID:
+      return createDeltaScalpVolBurstIncrementalEvaluator(rawParams, timeframeMinutes, options) as DeltaIncrementalEvaluator<
+        Record<string, unknown>,
+        DeltaPhase5CustomRuleId,
+        DeltaPhase5CustomRuleId,
+        '1.0.0'
+      >;
+    case DELTA_SCALP_EMA_RIBBON_RULE_ID:
+      return createDeltaScalpEmaRibbonIncrementalEvaluator(rawParams, timeframeMinutes, options) as DeltaIncrementalEvaluator<
+        Record<string, unknown>,
+        DeltaPhase5CustomRuleId,
+        DeltaPhase5CustomRuleId,
+        '1.0.0'
+      >;
+    case DELTA_MEME_LIQ_SNAPBACK_RULE_ID:
+      return createDeltaMemeLiqSnapbackIncrementalEvaluator(rawParams, timeframeMinutes, options) as DeltaIncrementalEvaluator<
+        Record<string, unknown>,
+        DeltaPhase5CustomRuleId,
+        DeltaPhase5CustomRuleId,
+        '1.0.0'
+      >;
+    case DELTA_MEME_PUMP_IGNITION_RULE_ID:
+      return createDeltaMemePumpIgnitionIncrementalEvaluator(rawParams, timeframeMinutes, options) as DeltaIncrementalEvaluator<
+        Record<string, unknown>,
+        DeltaPhase5CustomRuleId,
+        DeltaPhase5CustomRuleId,
+        '1.0.0'
+      >;
+    case DELTA_ALT_EMA_WAVE_RULE_ID:
+      return createDeltaAltEmaWaveIncrementalEvaluator(rawParams, timeframeMinutes, options) as DeltaIncrementalEvaluator<
+        Record<string, unknown>,
+        DeltaPhase5CustomRuleId,
+        DeltaPhase5CustomRuleId,
+        '1.0.0'
+      >;
+    case DELTA_VOL_OBV_BREAKOUT_RULE_ID:
+      return createDeltaVolObvBreakoutIncrementalEvaluator(rawParams, timeframeMinutes, options) as DeltaIncrementalEvaluator<
+        Record<string, unknown>,
+        DeltaPhase5CustomRuleId,
+        DeltaPhase5CustomRuleId,
+        '1.0.0'
+      >;
+    case DELTA_VOL_VWAP_EXPANSION_RULE_ID:
+      return createDeltaVolVwapExpansionIncrementalEvaluator(rawParams, timeframeMinutes, options) as DeltaIncrementalEvaluator<
+        Record<string, unknown>,
+        DeltaPhase5CustomRuleId,
+        DeltaPhase5CustomRuleId,
+        '1.0.0'
+      >;
+    case DELTA_VOL_DRYUP_BREAKOUT_RULE_ID:
+      return createDeltaVolDryupBreakoutIncrementalEvaluator(rawParams, timeframeMinutes, options) as DeltaIncrementalEvaluator<
+        Record<string, unknown>,
+        DeltaPhase5CustomRuleId,
+        DeltaPhase5CustomRuleId,
+        '1.0.0'
+      >;
+  }
+}
+
+function isDeltaBuiltinStrategyId(id: string): id is DeltaBuiltinStrategyId {
+  return (DELTA_BUILTIN_STRATEGY_IDS as readonly string[]).includes(id);
+}
+
 export function evaluateDeltaOfflineStrategy(
   templateOrRuleId: DeltaOfflineTemplateId | DeltaStrategyRuleId | 'supertrend',
   candles: readonly DeltaCandle[],
@@ -1156,6 +1726,23 @@ export function evaluateDeltaOfflineStrategy(
     templateOrRuleId === DELTA_VWAP_ST_BURST_RULE_ID
   ) {
     return evaluateDeltaPhase4bStrategy(templateOrRuleId, candles, rawParams, options);
+  }
+  if (
+    templateOrRuleId === DELTA_SCALP_VWAP_EMA_RULE_ID ||
+    templateOrRuleId === DELTA_SCALP_RSI4_BB_RULE_ID ||
+    templateOrRuleId === DELTA_SCALP_VOL_BURST_RULE_ID ||
+    templateOrRuleId === DELTA_SCALP_EMA_RIBBON_RULE_ID ||
+    templateOrRuleId === DELTA_MEME_LIQ_SNAPBACK_RULE_ID ||
+    templateOrRuleId === DELTA_MEME_PUMP_IGNITION_RULE_ID ||
+    templateOrRuleId === DELTA_ALT_EMA_WAVE_RULE_ID ||
+    templateOrRuleId === DELTA_VOL_OBV_BREAKOUT_RULE_ID ||
+    templateOrRuleId === DELTA_VOL_VWAP_EXPANSION_RULE_ID ||
+    templateOrRuleId === DELTA_VOL_DRYUP_BREAKOUT_RULE_ID
+  ) {
+    return evaluateDeltaPhase5CustomStrategy(templateOrRuleId, candles, rawParams, options);
+  }
+  if (isDeltaBuiltinStrategyId(templateOrRuleId)) {
+    return evaluateDeltaBuiltinStrategy(templateOrRuleId, candles, rawParams, options);
   }
   return evaluateDeltaPhase4aStrategy(templateOrRuleId, candles, rawParams, options);
 }
@@ -1199,6 +1786,33 @@ export function createDeltaOfflineIncrementalEvaluator(
     templateOrRuleId === DELTA_VWAP_ST_BURST_RULE_ID
   ) {
     return createDeltaPhase4bIncrementalEvaluator(
+      templateOrRuleId,
+      rawParams,
+      timeframeMinutes,
+      options,
+    ) as DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>;
+  }
+  if (
+    templateOrRuleId === DELTA_SCALP_VWAP_EMA_RULE_ID ||
+    templateOrRuleId === DELTA_SCALP_RSI4_BB_RULE_ID ||
+    templateOrRuleId === DELTA_SCALP_VOL_BURST_RULE_ID ||
+    templateOrRuleId === DELTA_SCALP_EMA_RIBBON_RULE_ID ||
+    templateOrRuleId === DELTA_MEME_LIQ_SNAPBACK_RULE_ID ||
+    templateOrRuleId === DELTA_MEME_PUMP_IGNITION_RULE_ID ||
+    templateOrRuleId === DELTA_ALT_EMA_WAVE_RULE_ID ||
+    templateOrRuleId === DELTA_VOL_OBV_BREAKOUT_RULE_ID ||
+    templateOrRuleId === DELTA_VOL_VWAP_EXPANSION_RULE_ID ||
+    templateOrRuleId === DELTA_VOL_DRYUP_BREAKOUT_RULE_ID
+  ) {
+    return createDeltaPhase5CustomIncrementalEvaluator(
+      templateOrRuleId,
+      rawParams,
+      timeframeMinutes,
+      options,
+    ) as DeltaIncrementalEvaluator<Record<string, unknown>, DeltaOfflineTemplateId, DeltaAllOfflineRuleId, DeltaStrategyVersion>;
+  }
+  if (isDeltaBuiltinStrategyId(templateOrRuleId)) {
+    return createDeltaBuiltinIncrementalEvaluator(
       templateOrRuleId,
       rawParams,
       timeframeMinutes,
