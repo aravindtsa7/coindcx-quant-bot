@@ -252,10 +252,12 @@ export interface VirtualPosition {
   entryGstInr: string; originalSlDistance: string | null; signalAtrPrice: string | null;
   breakevenStopPrice: string | null; breakevenArmed: boolean;
 }
-const positionFields = ['leverage', 'marginUsedInr', 'liquidationPrice', 'fundingInr', 'lastFundingTimeMs', 'peakFavorablePrice', 'trailingStopPrice',
-  'entryGstInr', 'originalSlDistance', 'signalAtrPrice', 'breakevenStopPrice', 'breakevenArmed'] as const;
+type FuturesPositionField =
+  | 'leverage' | 'marginUsedInr' | 'liquidationPrice' | 'fundingInr' | 'lastFundingTimeMs'
+  | 'peakFavorablePrice' | 'trailingStopPrice' | 'entryGstInr' | 'originalSlDistance'
+  | 'signalAtrPrice' | 'breakevenStopPrice' | 'breakevenArmed';
 type OptionalFields<T, K extends keyof T> = { [P in K]?: T[P] | undefined };
-type CompatiblePosition = Omit<VirtualPosition, typeof positionFields[number]> & OptionalFields<VirtualPosition, typeof positionFields[number]>;
+type CompatiblePosition = Omit<VirtualPosition, FuturesPositionField> & OptionalFields<VirtualPosition, FuturesPositionField>;
 type FuturesTradeField = 'leverage' | 'marginUsedInr' | 'liquidationPrice' | 'fundingInr' | 'marginRoiPct';
 type CompatibleTrade = Omit<PracticalBacktestTrade, FuturesTradeField> & OptionalFields<PracticalBacktestTrade, FuturesTradeField>;
 export interface VirtualBookInput { cashInr: string; position: CompatiblePosition | null; trades: CompatibleTrade[];
