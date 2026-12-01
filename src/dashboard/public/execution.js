@@ -21,8 +21,13 @@ window.WorkspaceExecution = function (C) {
   const funding = '<div class="callout">PAPER ONLY · Funding is excluded or explicitly modeled per session. Virtual balances, fills and P&L do not establish complete venue economics or live trading permission.</div>';
   function sessionSummary(s) {
     const p = s.book?.position;
-    return metrics([['Strategy', kernelName(s.config.strategy)], ['Timeframe', s.config.timeframe], ['Stop loss', protectionLabel(s.config.stopLossMode, s.config.stopLossValue)],
-      ['Take profit', protectionLabel(s.config.takeProfitMode, s.config.takeProfitValue)], ['Current position', p ? `${p.side} ${n(p.quantity, 6)} ${s.config.coin}` : 'FLAT'], ['M7', s.lastRisk?.primaryReasonCode || 'Not evaluated']]);
+    const lang = S.workspace?.settings?.language || 'en';
+    const fromSavedLabel = U.translate('From Saved Result', lang);
+    const lineage = s.sourceSavedBacktestId
+      ? `<div class="lineage-badge" data-testid="paper-saved-lineage">${h(fromSavedLabel)}: <strong>${h(s.sourceSavedBacktestName || s.sourceSavedBacktestId)}</strong> / <span class="mono">${h(String(s.sourceReportHash || '').slice(0, 10))}…</span></div>`
+      : '';
+    return `${lineage}${metrics([['Strategy', kernelName(s.config.strategy)], ['Timeframe', s.config.timeframe], ['Stop loss', protectionLabel(s.config.stopLossMode, s.config.stopLossValue)],
+      ['Take profit', protectionLabel(s.config.takeProfitMode, s.config.takeProfitValue)], ['Current position', p ? `${p.side} ${n(p.quantity, 6)} ${s.config.coin}` : 'FLAT'], ['M7', s.lastRisk?.primaryReasonCode || 'Not evaluated']])}`;
   }
   function paper() {
     const summary = U.paperSummary(S.workspace);

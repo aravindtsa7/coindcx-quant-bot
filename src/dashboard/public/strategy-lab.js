@@ -49,6 +49,13 @@
       chartError: null,
       chartInstance: null,
       modalStrategyId: null,
+      paperEligibility: {
+        loading: false,
+        openForSavedId: null,
+        report: null,
+        error: null,
+        leverageOverride: '',
+      },
     };
 
     const lang = () => S.workspace?.settings?.language || 'en';
@@ -353,7 +360,7 @@
             <button type="button" data-lab="edit-saved" data-id="${h(item.id)}">${h(tr('Rename'))}</button>
             <button type="button" data-lab="dup-saved" data-id="${h(item.id)}">${h(tr('Duplicate'))}</button>
             <button type="button" data-lab="archive-saved" data-id="${h(item.id)}">${h(tr(item.archived ? 'Delete' : 'Archive'))}</button>
-            <button type="button" disabled data-phase9-hook="deploy-saved-to-paper" data-id="${h(item.id)}" title="Phase 9 Saved-Result to Paper Eligibility Integration">${h(tr('Deploy to Paper (Phase 9)'))}</button>
+            <button type="button" class="primary" data-lab="check-paper-eligibility" data-id="${h(item.id)}">${h(tr('Deploy to Paper'))}</button>
           </div>`,
         ];
       });
@@ -377,7 +384,70 @@
         ), `Baseline: ${h(L.compareResult.baselineId)}`, '<button type="button" data-lab="clear-compare">Close compare</button>', true)
         : '';
 
-      return `${toolbar}${compareCard}${panel('Curated Saved Results (.local/saved-backtests.json)', table(['Cmp', 'Saved Backtest & Fingerprint', 'Summary', 'Status / Replay', 'Actions'], rows, 'No curated saved backtests yet. Run a backtest, inspect the preview, and use Name & Save.'), 'Sealed immutable report snapshots separate from auto-retained reports.', '', true)}`;
+      const renderPaperEligibilityPanel = () => {
+        const pe = L.paperEligibility;
+        if (!pe.openForSavedId) return '';
+        const rep = pe.report;
+        let body = '';
+        if (pe.loading) {
+          body = '<p class="small muted">Evaluating server-authoritative Paper eligibility…</p>';
+        } else if (pe.error && !rep) {
+          body = `<div class="callout error">${h(pe.error)}</div>`;
+        } else if (rep) {
+          const advisoryText = rep.replayAdvisory?.status === 'EXACT_MATCH'
+            ? tr('EXACT MATCH')
+            : rep.replayAdvisory?.status === 'DRIFT_DETECTED'
+              ? tr('DRIFT DETECTED (advisory)')
+              : tr('UNVERIFIED (advisory)');
+          const advisoryTone = rep.replayAdvisory?.status === 'EXACT_MATCH'
+            ? 'teal'
+            : rep.replayAdvisory?.status === 'DRIFT_DETECTED'
+              ? 'red'
+              : 'amber';
+          const statusBadge = `<span class="${rep.eligible ? 'eligibility-badge-pass' : 'eligibility-badge-blocked'}" data-testid="paper-eligibility-status">${h(tr(rep.eligible ? 'Eligible for Paper' : 'Paper Blocked'))}</span>`;
+          const refusals = rep.refusalReasons?.length
+            ? `<div class="callout error" data-testid="paper-refusal-reasons"><strong>${h(tr('Refusal reasons'))}:</strong><ul>${rep.refusalReasons.map(r => `<li>${h(r)}</li>`).join('')}</ul></div>`
+            : '';
+          const checkRows = (rep.checks || []).map(c => [
+            `<span class="mono">${h(c.code)}</span>`,
+            badge(c.status, c.status === 'PASS' ? 'teal' : c.status === 'FAIL' ? 'red' : 'amber'),
+            h(c.message),
+          ]);
+          const disclosure = `<div class="disclosure-box" data-testid="paper-operator-disclosure">
+            <strong>${h(tr('Paper Eligibility & Operator Disclosure'))}</strong>
+            <ul>
+              <li>${h(tr('Manual operator-stepped paper execution only (no autonomous background trading daemon).'))}</li>
+              <li>${h(tr('Enforces M7 risk limits, 1x–20x CoinDCX leverage bounds, and active protective stops.'))}</li>
+              <li>${h(tr('LIVE LOCKED: zero live order endpoints, historical 8h funding, or 1m mark triggers.'))}</li>
+            </ul>
+          </div>`;
+          const deployForm = `<form id="paper-deploy-from-saved-form" class="form-grid" data-lab-form="deploy-saved-to-paper" data-id="${h(rep.savedBacktestId)}">
+            ${field(tr('Paper session name'), 'name', `${rep.savedBacktestName} (Paper)`, 'text', 'maxlength="100" required')}
+            ${field(tr('Paper leverage (1x–20x)'), 'leverage', pe.leverageOverride || String(rep.leverage ?? 1), 'number', 'id="paper-deploy-leverage" step="any" min="1" max="50" required')}
+            <div class="form-actions full">
+              <button type="button" data-lab="recheck-paper-eligibility" data-id="${h(rep.savedBacktestId)}">Recheck Eligibility</button>
+              <button type="submit" class="primary" data-lab="confirm-deploy-paper" ${rep.eligible ? '' : 'disabled'}>${h(tr('Confirm Deploy to Paper'))}</button>
+            </div>
+          </form>`;
+          body = `${pe.error ? `<div class="callout error">${h(pe.error)}</div>` : ''}
+            <div class="badge-row">${statusBadge}${badge(`${tr('Replay freshness advisory')}: ${advisoryText}`, advisoryTone)}${badge('LIVE LOCKED', 'amber')}</div>
+            ${metrics([
+              ['Saved ID', rep.savedBacktestId],
+              ['Report Hash', `${String(rep.reportHash || '').slice(0, 14)}…`],
+              ['Strategy', `${rep.strategyTitle || rep.strategyId} (${rep.strategySourceProject || '—'})`],
+              ['Revision / Params', `${rep.strategyRevision || '—'} / ${String(rep.paramsHash || '').slice(0, 10)}…`],
+              ['Instrument', `${rep.coin} · ${rep.timeframe} · ${rep.leverage}x`],
+              [tr('Replay freshness advisory'), rep.replayAdvisory?.summary || advisoryText],
+            ])}
+            ${refusals}
+            ${disclosure}
+            ${table([tr('Server eligibility checks'), 'Status', 'Detail'], checkRows, 'No checks recorded.')}
+            ${deployForm}`;
+        }
+        return `<div class="paper-eligibility-panel" data-testid="paper-eligibility-panel">${panel(tr('Paper Eligibility & Operator Disclosure'), body, `Source: ${h(pe.openForSavedId)}`, `<button type="button" data-lab="close-paper-deploy">${h(tr('Close'))}</button>`, true)}</div>`;
+      };
+
+      return `${toolbar}${compareCard}${renderPaperEligibilityPanel()}${panel('Curated Saved Results (.local/saved-backtests.json)', table(['Cmp', 'Saved Backtest & Fingerprint', 'Summary', 'Status / Replay', 'Actions'], rows, 'No curated saved backtests yet. Run a backtest, inspect the preview, and use Name & Save.'), 'Sealed immutable report snapshots separate from auto-retained reports.', '', true)}`;
     }
 
     function renderLowerTabs(r) {
@@ -1022,6 +1092,71 @@
         toast(archived ? 'Strategy archived' : 'Strategy unarchived');
         return true;
       }
+      if (actionName === 'check-paper-eligibility') {
+        L.paperEligibility = {
+          loading: true,
+          openForSavedId: el.dataset.id,
+          report: null,
+          error: null,
+          leverageOverride: '',
+        };
+        render();
+        try {
+          const rep = await api(`/api/saved-backtests/${encodeURIComponent(el.dataset.id)}/paper-eligibility`);
+          L.paperEligibility = {
+            loading: false,
+            openForSavedId: el.dataset.id,
+            report: rep,
+            error: null,
+            leverageOverride: String(rep.leverage ?? ''),
+          };
+        } catch (err) {
+          L.paperEligibility = {
+            loading: false,
+            openForSavedId: el.dataset.id,
+            report: null,
+            error: errorText(err),
+            leverageOverride: '',
+          };
+        }
+        render();
+        return true;
+      }
+      if (actionName === 'recheck-paper-eligibility') {
+        const levEl = $('#paper-deploy-leverage');
+        const lev = levEl?.value?.trim() || '';
+        const qs = lev ? `?leverage=${encodeURIComponent(lev)}` : '';
+        try {
+          const rep = await api(`/api/saved-backtests/${encodeURIComponent(el.dataset.id)}/paper-eligibility${qs}`);
+          L.paperEligibility = {
+            loading: false,
+            openForSavedId: el.dataset.id,
+            report: rep,
+            error: null,
+            leverageOverride: lev || String(rep.leverage ?? ''),
+          };
+        } catch (err) {
+          L.paperEligibility = {
+            ...L.paperEligibility,
+            loading: false,
+            error: errorText(err),
+            leverageOverride: lev,
+          };
+        }
+        render();
+        return true;
+      }
+      if (actionName === 'close-paper-deploy') {
+        L.paperEligibility = {
+          loading: false,
+          openForSavedId: null,
+          report: null,
+          error: null,
+          leverageOverride: '',
+        };
+        render();
+        return true;
+      }
       return false;
     }
 
@@ -1139,6 +1274,42 @@
           S.backtestDraft = { ...(S.backtestDraft || {}), selection: result.id, strategy: result.strategy, parameters: result.parameters };
           render();
           toast(`Saved strategy preset ${result.name} (v${result.revision || 1})`);
+        } else if (labForm === 'deploy-saved-to-paper') {
+          const id = form.dataset.id;
+          const levNum = v.leverage !== '' && v.leverage !== undefined ? Number(v.leverage) : undefined;
+          try {
+            const res = await api(`/api/saved-backtests/${encodeURIComponent(id)}/deploy-paper`, {
+              ...(String(v.name || '').trim() ? { name: String(v.name).trim() } : {}),
+              ...(levNum !== undefined && Number.isFinite(levNum) ? { leverage: levNum } : {}),
+            });
+            L.paperEligibility = {
+              loading: false,
+              openForSavedId: null,
+              report: null,
+              error: null,
+              leverageOverride: '',
+            };
+            await refreshAfterMutation();
+            if (typeof window !== 'undefined' && window.location) window.location.hash = 'paper';
+            render();
+            toast(`Deployed Paper session: ${res.session?.name || id}`);
+          } catch (err) {
+            const qs = levNum !== undefined && Number.isFinite(levNum) ? `?leverage=${encodeURIComponent(String(levNum))}` : '';
+            try {
+              const latestRep = await api(`/api/saved-backtests/${encodeURIComponent(id)}/paper-eligibility${qs}`);
+              L.paperEligibility = {
+                loading: false,
+                openForSavedId: id,
+                report: latestRep,
+                error: errorText(err),
+                leverageOverride: levNum !== undefined ? String(levNum) : '',
+              };
+              render();
+            } catch (_ignore) {
+              // Keep initial eligibility report visible alongside refusal message.
+            }
+            throw err;
+          }
         }
       });
       return true;

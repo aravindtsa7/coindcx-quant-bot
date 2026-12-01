@@ -53,6 +53,14 @@ import {
   type SavedBacktestEntry,
 } from './saved-backtests-store';
 import { buildBacktestChartSeries, type BacktestChartSeriesPayload } from './chart-series';
+import {
+  PaperEligibilityError,
+  buildPaperConfigInputFromSavedBacktest,
+  evaluateSavedBacktestPaperEligibility,
+  type PaperDeployOverrides,
+  type PaperEligibilityReport,
+  type ReplayFreshnessAdvisory,
+} from './paper-eligibility';
 import { aggregateMinutes, missingMinuteRanges, MINUTE_MS } from '../market-data/historical-minute-archive';
 import type { RestCandleRecord } from '../market-data/rest-candle-reader';
 
@@ -951,6 +959,127 @@ export class WorkspaceEngine {
     const cell = (value: unknown): string => { let text = typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
       if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`; return `"${text.replace(/"/g, '""')}"`; };
     return { filename: `${id}.csv`, contentType: 'text/csv; charset=utf-8', content: [keys.join(','), ...ledger.map(t => keys.map(k => cell(t[k])).join(','))].join('\r\n') };
+  }
+  private async computeReplayAdvisory(entry: SavedBacktestEntry): Promise<ReplayFreshnessAdvisory> {
+    const checkedAtMs = this.options.clock.nowMs();
+    try {
+      const replay = await this.replaySavedBacktest(entry.id);
+      if (replay.status === 'EXACT_MATCH') {
+        return {
+          status: 'EXACT_MATCH',
+          summary: 'Deterministic replay confirmed EXACT_MATCH against the saved report and dataset hash.',
+          replayReportHash: replay.replayed.fingerprint.reportHash,
+          checkedAtMs,
+        };
+      }
+      return {
+        status: 'DRIFT_DETECTED',
+        summary: `Replay drift detected (${replay.driftReasons.join(', ') || 'hash mismatch'}); advisory only.`,
+        replayReportHash: replay.replayed?.fingerprint.reportHash ?? null,
+        driftReasons: replay.driftReasons,
+        checkedAtMs,
+      };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return {
+        status: 'UNVERIFIED',
+        summary: `Replay freshness unverified offline (${reason}); advisory only.`,
+        checkedAtMs,
+      };
+    }
+  }
+  public async getSavedBacktestPaperEligibility(
+    savedBacktestId: string,
+    overrides?: PaperDeployOverrides,
+  ): Promise<PaperEligibilityReport> {
+    const entry = await this.savedBacktests.get(savedBacktestId);
+    const integrityValid = evidenceDigest(entry.report) === entry.fingerprint.reportHash;
+    const state = this.store.snapshot();
+    const replayAdvisory = integrityValid
+      ? await this.computeReplayAdvisory(entry)
+      : {
+          status: 'UNVERIFIED' as const,
+          summary: 'Replay skipped because saved backtest integrity verification failed.',
+          checkedAtMs: this.options.clock.nowMs(),
+        };
+    return evaluateSavedBacktestPaperEligibility({
+      entry,
+      integrityValid,
+      trackedCoins: this.store.trackedCoins(),
+      existingPaperSessionCount: state.paperSessions.length,
+      admissionStopped: state.operations.admissionStopped,
+      replayAdvisory,
+      nowMs: this.options.clock.nowMs(),
+      ...(overrides ? { deployOverrides: overrides } : {}),
+    });
+  }
+  public async deploySavedBacktestToPaper(
+    savedBacktestId: string,
+    overrides?: PaperDeployOverrides,
+  ): Promise<{ readonly session: PaperSession; readonly eligibility: PaperEligibilityReport }> {
+    const entry = await this.savedBacktests.get(savedBacktestId);
+    const eligibility = await this.getSavedBacktestPaperEligibility(savedBacktestId, overrides);
+    if (!eligibility.eligible) {
+      throw new PaperEligibilityError(eligibility);
+    }
+    const epoch = this.admission();
+    const configInput = buildPaperConfigInputFromSavedBacktest(entry, overrides?.leverage);
+    const config = parseBacktestConfig(resolveBacktestStrategyDefaults(configInput));
+    this.validateStrategy(config);
+    const session = await this.store.mutate(state => {
+      this.assertAdmission(epoch);
+      this.store.assertTracked(config.coin);
+      if (state.paperSessions.length >= 20) {
+        throw new Error('WORKSPACE_CAPACITY_LIMIT');
+      }
+      const now = this.options.clock.nowMs();
+      const rawName = overrides?.name?.trim() || `${entry.name} (Paper)`;
+      const name = rawName.slice(0, 100);
+      const nextSession: PaperSession = {
+        id: workspaceId(state, 'paper'),
+        name,
+        status: 'RUNNING',
+        mode: 'PAPER',
+        createdAtMs: now,
+        updatedAtMs: now,
+        config,
+        book: { cashInr: String(config.capitalInr), position: null, trades: [] },
+        candles: [],
+        lastProcessedOpenMs: null,
+        orders: [],
+        fills: [],
+        lastRisk: null,
+        lastMarkPriceUsdt: null,
+        lastFxInrPerUsdt: null,
+        equityInr: String(config.capitalInr),
+        peakEquityInr: String(config.capitalInr),
+        unrealizedPnlInr: '0',
+        consecutiveLossCount: 0,
+        fundingNote: fundingLabel(config) === 'Excluded' ? 'Funding excluded' : fundingLabel(config),
+        promotion: 'PAPER · no promotion',
+        sourceSavedBacktestId: entry.id,
+        sourceSavedBacktestName: entry.name,
+        sourceReportHash: entry.fingerprint.reportHash,
+        sourceStrategyRevision: entry.fingerprint.strategyRevision,
+        ...(entry.fingerprint.strategyRevisionId !== null
+          ? { sourceStrategyRevisionId: entry.fingerprint.strategyRevisionId }
+          : { sourceStrategyRevisionId: null }),
+        sourceParamsHash: entry.fingerprint.paramsHash,
+      };
+      state.paperSessions.push(nextSession);
+      auditWorkspace(state, now, 'PAPER_SESSION_DEPLOYED_FROM_SAVED_BACKTEST', nextSession.id, {
+        savedBacktestId: entry.id,
+        savedBacktestName: entry.name,
+        reportHash: entry.fingerprint.reportHash,
+        strategyId: config.strategy,
+        strategyRevision: entry.fingerprint.strategyRevision,
+        paramsHash: entry.fingerprint.paramsHash,
+        leverage: config.leverage,
+        replayStatus: eligibility.replayAdvisory.status,
+      });
+      return nextSession;
+    });
+    return { session, eligibility };
   }
   public async evidence() {
     const state = this.store.snapshot(), persistence = await this.store.verifyPersistence();

@@ -676,7 +676,7 @@
     if (executionButton) { execution.click(executionButton); return; }
     const labButton = event.target.closest('[data-lab]');
     if (lab && labButton) {
-      const syncActions = new Set(['toggle-advanced', 'tab', 'open-strategy-modal', 'apply-modal-to-backtest', 'load-catalog-backtest', 'close-revisions', 'edit-saved', 'cancel-edit-saved', 'clear-compare', 'rerun-backtest']);
+      const syncActions = new Set(['toggle-advanced', 'tab', 'open-strategy-modal', 'apply-modal-to-backtest', 'load-catalog-backtest', 'close-revisions', 'edit-saved', 'cancel-edit-saved', 'clear-compare', 'rerun-backtest', 'close-paper-deploy']);
       if (syncActions.has(labButton.dataset.lab)) { void lab.handleClick(labButton); return; }
       void perform(labButton, 'Loading saved workspace item', async () => { await lab.handleClick(labButton); });
       return;

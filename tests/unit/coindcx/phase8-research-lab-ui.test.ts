@@ -660,8 +660,8 @@ describe('Phase 8: Offline Candlestick Chart & Unified 2-Column Research Lab UI'
     // Save result -> switches to Saved Results tab + supports Replay (EXACT_MATCH & DRIFT_DETECTED), Compare, Metadata PATCH & disabled Phase 9 hook
     f.submitForm('save-backtest-form', { name: 'Curated Phase 8 Run', tags: 'sol, phase8', notes: 'test' });
     await vi.waitFor(() => expect(f.element('#view').innerHTML).toContain('Curated Phase 8 Run'));
-    expect(f.element('#view').innerHTML).toContain('Deploy to Paper (Phase 9)');
-    expect(f.element('#view').innerHTML).toMatch(/<button type="button" disabled data-phase9-hook="deploy-saved-to-paper"/);
+    expect(f.element('#view').innerHTML).toContain('Deploy to Paper');
+    expect(f.element('#view').innerHTML).toMatch(/<button type="button"[^>]*data-lab="check-paper-eligibility"/);
 
     const savedId = f.workspace.savedBacktests[0].id;
     f.clickLab('replay-saved', { id: savedId });

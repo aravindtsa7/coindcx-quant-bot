@@ -329,6 +329,16 @@
     'Deploy to Paper (Phase 9)', 'TREND', 'MEAN_REVERSION', 'BREAKOUT', 'LIQUIDITY_STRUCTURE',
     'VOLUME_FLOW', 'SCALPING', 'HIGH_BETA_ALT', 'EXACT_MATCH', 'DRIFT_DETECTED',
   ];
+  const phase9I18nKeys = [
+    'Deploy to Paper', 'Paper Eligibility & Operator Disclosure', 'Eligible for Paper',
+    'Paper Blocked', 'Confirm Deploy to Paper', 'Close', 'Paper session name',
+    'Paper leverage (1x–20x)', 'Replay freshness advisory', 'EXACT MATCH',
+    'DRIFT DETECTED (advisory)', 'UNVERIFIED (advisory)',
+    'Manual operator-stepped paper execution only (no autonomous background trading daemon).',
+    'Enforces M7 risk limits, 1x–20x CoinDCX leverage bounds, and active protective stops.',
+    'LIVE LOCKED: zero live order endpoints, historical 8h funding, or 1m mark triggers.',
+    'Refusal reasons', 'Server eligibility checks', 'From Saved Result',
+  ];
   const tamilTitles = ['மீண்டும் வருக', 'மேலோட்டம்', 'சந்தைகள்', 'சந்தைப் பணியிடம்', 'தரவுக் களஞ்சியம்', 'தரவுத் தரம்', 'ஒத்திசைவு மற்றும் வரலாற்றுத் தரவு',
     'உத்தி நூலகம்', 'உத்தி வடிவமைப்பு', 'ஆராய்ச்சி அணி', 'புதிய வரலாற்றுச் சோதனை', 'சோதனை முடிவுகள்', 'வர்த்தகம் மற்றும் நிகழ்வுப் பதிவேடு', 'ஆராய்ச்சி சரிபார்ப்பு', 'உத்தி தரவரிசைகள்',
     'மெய்நிகர் கணக்குகள்', 'மெய்நிகர் பணியிடம்', 'மெய்நிகர் இயக்கம்', 'ஆர்டர்கள்', 'ஆர்டர் விவரங்கள்', 'நிலைகள்', 'இடர் மற்றும் வரம்புகள்', 'ஒத்திசைவு மற்றும் தயார் நிலை',
@@ -394,9 +404,27 @@
     'HIGH_BETA_ALT': 'அதிக பீட்டா ஆல்ட்',
     'EXACT_MATCH': 'துல்லியப் பொருத்தம்',
     'DRIFT_DETECTED': 'மாற்றம் கண்டறியப்பட்டது',
+    'Deploy to Paper': 'பேப்பர் வர்த்தகத்திற்கு அனுப்பு',
+    'Paper Eligibility & Operator Disclosure': 'பேப்பர் தகுதி மற்றும் இயக்க வெளிப்பாடு',
+    'Eligible for Paper': 'பேப்பர் வர்த்தகத்திற்கு தகுதியானது',
+    'Paper Blocked': 'பேப்பர் வர்த்தகம் தடுக்கப்பட்டது',
+    'Confirm Deploy to Paper': 'பேப்பர் வர்த்தகத்தை உறுதிப்படுத்து',
+    'Close': 'மூடு',
+    'Paper session name': 'பேப்பர் அமர்வு பெயர்',
+    'Paper leverage (1x–20x)': 'பேப்பர் லெவரேஜ் (1x–20x)',
+    'Replay freshness advisory': 'மீள்-இயக்க புதுமை ஆலோசனை',
+    'EXACT MATCH': 'துல்லியப் பொருத்தம்',
+    'DRIFT DETECTED (advisory)': 'மாற்றம் கண்டறியப்பட்டது (ஆலோசனை)',
+    'UNVERIFIED (advisory)': 'சரிபார்க்கப்படவில்லை (ஆலோசனை)',
+    'Manual operator-stepped paper execution only (no autonomous background trading daemon).': 'இயக்குநர் கையால் இயக்கும் பேப்பர் வர்த்தகம் மட்டுமே (தானியங்கி பின்னணி டீமன் இல்லை).',
+    'Enforces M7 risk limits, 1x–20x CoinDCX leverage bounds, and active protective stops.': 'M7 இடர் வரம்புகள், 1x–20x CoinDCX லெவரேஜ் மற்றும் பாதுகாப்பு நிறுத்தத்தை கட்டாயமாக்குகிறது.',
+    'LIVE LOCKED: zero live order endpoints, historical 8h funding, or 1m mark triggers.': 'லைவ் பூட்டப்பட்டது: நேரடி ஆர்டர்கள், வரலாற்று 8h நிதி விகிதம் அல்லது 1m மார்க் தூண்டுதல்கள் இல்லை.',
+    'Refusal reasons': 'நிராகரிப்பு காரணங்கள்',
+    'Server eligibility checks': 'சர்வர் தகுதி சோதனைகள்',
+    'From Saved Result': 'சேமித்த முடிவிலிருந்து',
   };
   function screenTitle(id, language) { const screen = screens.find(s => s.id === id); return language === 'ta' ? tamilTitles[(screen?.number || 2) - 1] : screen?.title || id; }
   function translate(text, language) { return language === 'ta' ? tamil[text] || text : text; }
   return { trackedCoins: workspace => workspace?.trackedCoins || ['BTC', 'ETH', 'SOL'], screens, nav, families, family, parent, kernels, parameters, parametersForStrategy, catalogEntries, catalogById, resolution, coverage, paperSummary, paperCurve, tradeMatches, closedDayChange,
-    futuresKernels, strategyDefaults, starterPresets, futuresDefaults, futuresConfig, futuresPreview, advancedDefaults, advancedConfig, phase8I18nKeys, fundingLabel, positionExposure, sessionAccounting, sessionCurve, allOrders, orderTimeline, filterAlerts, preferences, protectionDefaults, screenTitle, translate };
+    futuresKernels, strategyDefaults, starterPresets, futuresDefaults, futuresConfig, futuresPreview, advancedDefaults, advancedConfig, phase8I18nKeys, phase9I18nKeys, fundingLabel, positionExposure, sessionAccounting, sessionCurve, allOrders, orderTimeline, filterAlerts, preferences, protectionDefaults, screenTitle, translate };
 });

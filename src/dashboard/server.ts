@@ -15,6 +15,7 @@ import { WorkspaceStore, auditWorkspace, alertWorkspace, effectiveWorkspaceSetti
 import { redactEvidence } from './evidence';
 import { WorkspaceEngine, workspacePaperViews } from './workspace-engine';
 import { StrategyError } from '../strategies/core/errors';
+import { PaperEligibilityError } from './paper-eligibility';
 import { createBotRiskPolicy } from '../integration/coindcx/live/practical-bot-evaluation';
 import { CoinCatalog, catalogMetadata, trackedCoinProfiles } from './coin-catalog';
 
@@ -244,6 +245,28 @@ export async function createDashboardServer(options: DashboardOptions) {
     z.object({}).strict().parse(req.body ?? {});
     res.json(await engine.replaySavedBacktest(String(req.params['id'])));
   }));
+  app.get('/api/saved-backtests/:id/paper-eligibility', route(async (req, res) => {
+    const query = z.object({
+      leverage: z.string().regex(/^\d+(?:\.\d+)?$/).transform(Number).optional(),
+      fundingSource: z.string().max(40).optional(),
+      triggerSource: z.string().max(40).optional(),
+    }).strict().parse(req.query);
+    res.set('Cache-Control', 'no-store').json(
+      await engine.getSavedBacktestPaperEligibility(String(req.params['id']), query),
+    );
+  }));
+  app.post('/api/saved-backtests/:id/deploy-paper', route(async (req, res) => {
+    const body = z.object({
+      name: z.string().trim().min(1).max(100).optional(),
+      leverage: z.number().finite().optional(),
+      confirmLive: z.boolean().optional(),
+      liveEnabled: z.boolean().optional(),
+      autonomousDaemon: z.boolean().optional(),
+      fundingSource: z.string().max(40).optional(),
+      triggerSource: z.string().max(40).optional(),
+    }).strict().parse(req.body ?? {});
+    res.status(201).json(await engine.deploySavedBacktestToPaper(String(req.params['id']), body));
+  }));
   app.post('/api/matrix/run', workRoute('MATRIX', async (req, res) => { res.json(await engine.matrix(req.body)); }));
   app.post('/api/validation/run', workRoute('VALIDATION', async (req, res) => { res.json(await engine.validate(req.body)); }));
   app.get('/api/matrix', (_req, res) => { res.json({ runs: workspace.snapshot().researchRuns.filter(r => r.type === 'MATRIX') }); });
@@ -279,6 +302,15 @@ export async function createDashboardServer(options: DashboardOptions) {
   app.use('/api', (_req, res) => { res.status(404).json({ error: 'NOT_FOUND' }); });
   app.use(express.static(options.publicDirectory ?? path.resolve(__dirname, '../../src/dashboard/public')));
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (error instanceof PaperEligibilityError) {
+      res.status(422).json({
+        error: error.code,
+        refusalReasons: error.report.refusalReasons,
+        checks: error.report.checks,
+        report: error.report,
+      });
+      return;
+    }
     if (error instanceof StrategyError && ['INVALID_STRATEGY_PARAMETER', 'STRATEGY_INPUT_INVALID'].includes(error.code)) { res.status(400).json({ error: error.code }); return; }
     if (error instanceof z.ZodError) { res.status(400).json({ error: 'INVALID_REQUEST', fields: error.issues.map(issue => ({ field: issue.path.join('.'), message: issue.message })) }); return; }
     const code = (error as NodeJS.ErrnoException | null)?.code;

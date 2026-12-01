@@ -43,7 +43,13 @@ export const paperSessionSchema = z.object({ id: z.string(), name: z.string().mi
   candles: z.array(storedCandleSchema).max(5000), lastProcessedOpenMs: time.nullable(), orders: z.array(paperOrderSchema).max(10000), fills: z.array(fill).max(10000),
   lastRisk: z.unknown().nullable(), lastMarkPriceUsdt: decimal.nullable(), lastFxInrPerUsdt: z.number().positive().nullable(),
   equityInr: decimal, unrealizedPnlInr: decimal, peakEquityInr: decimal, consecutiveLossCount: z.number().int().nonnegative(),
-  fundingNote: z.string().max(200), promotion: z.literal('PAPER · no promotion') }).strict();
+  fundingNote: z.string().max(200), promotion: z.literal('PAPER · no promotion'),
+  sourceSavedBacktestId: z.string().min(1).max(120).optional(),
+  sourceSavedBacktestName: z.string().min(1).max(120).optional(),
+  sourceReportHash: z.string().min(1).max(128).optional(),
+  sourceStrategyRevision: z.string().min(1).max(100).nullable().optional(),
+  sourceStrategyRevisionId: z.string().min(1).max(120).nullable().optional(),
+  sourceParamsHash: z.string().min(1).max(128).optional() }).strict();
 export type PaperSession = z.infer<typeof paperSessionSchema>;
 export const savedStrategySchema = z.object({ id: z.string(), name: z.string().min(1).max(100), strategy: backtestConfigSchema.shape.strategy,
   ...futuresConfigSchema.shape, maxOrderNotionalInr: backtestConfigSchema.shape.maxOrderNotionalInr,
