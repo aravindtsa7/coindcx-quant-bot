@@ -6,8 +6,9 @@ import { Decimal } from '../core/decimal/decimal';
 import type { Clock } from '../integration/coindcx/clock';
 import { PracticalBotOrchestrator, type PracticalBotOptions, type PracticalBotReadClient } from '../integration/coindcx/live/practical-bot-orchestrator';
 import { createBotShadowRiskState } from '../integration/coindcx/live/practical-bot-shadow-risk';
-import { backtestConfigSchema, withFuturesStrategyDefaults, fetchHistoricalCandles, HistoricalStrategySession, PracticalBacktestRunner, toChartCandle,
+import { backtestConfigSchema, fetchHistoricalCandles, HistoricalStrategySession, PracticalBacktestRunner, toChartCandle,
   type PracticalHistoricalClient } from '../integration/coindcx/live/practical-backtest-runner';
+import { resolveBacktestStrategyDefaults } from '../integration/coindcx/live/practical-backtest-delta-adapter';
 import type { SettlementConversionSnapshot } from '../risk';
 import { DashboardReportStore } from './report-store';
 import { WorkspaceStore, auditWorkspace, alertWorkspace, effectiveWorkspaceSettings } from './workspace-store';
@@ -121,7 +122,7 @@ export async function createDashboardServer(options: DashboardOptions) {
       source: 'CoinDCX closed futures candles', fetchedAtIso: new Date(options.clock.nowMs()).toISOString() });
   }));
   app.post('/api/backtest/run', route(async (req, res) => {
-    const config = backtestConfigSchema.extend({ coin: backtestConfigSchema.shape.coin.default('SOL') }).parse(withFuturesStrategyDefaults(req.body));
+    const config = backtestConfigSchema.extend({ coin: backtestConfigSchema.shape.coin.default('SOL') }).parse(resolveBacktestStrategyDefaults(req.body));
     workspace.assertTracked(config.coin);
     const epoch = engine.admission();
     if (busy) { res.status(409).json({ error: 'RUN_IN_PROGRESS' }); return; }
@@ -136,10 +137,13 @@ export async function createDashboardServer(options: DashboardOptions) {
       res.json(report);
     } finally { busy = null; }
   }));
+  app.get('/api/backtests/:id/chart', route(async (req, res) => {
+    res.set('Cache-Control', 'no-store').json(await engine.getBacktestChart(String(req.params['id']), req.query));
+  }));
   app.get('/api/reports', route(async (_req, res) => { res.json({ reports: await store.list() }); }));
   // Keep export before the dynamic report route so "export" is never treated as a report ID.
   app.get('/api/reports/export', route(async (req, res) => {
-    const input = z.object({ id: z.string().regex(/^(?:(?:bt|sh)-[a-f0-9]{24}|(?:paper|matrix|validation|strategy)-[a-f0-9]{12}|latest-shadow|workspace-audit)$/).default('workspace-audit'),
+    const input = z.object({ id: z.string().regex(/^(?:(?:bt|sh)-[a-f0-9]{24}|(?:sb|paper|matrix|validation|strategy)-[a-f0-9]{12}|latest-shadow|workspace-audit)$/).default('workspace-audit'),
       format: z.enum(['csv', 'json']).default('json') }).strict().parse(req.query);
     const result = await engine.export(input.id, input.format);
     res.set({ 'Content-Type': result.contentType, 'Content-Disposition': `attachment; filename="${result.filename}"`, 'Cache-Control': 'no-store' }).send(result.content);
@@ -148,7 +152,7 @@ export async function createDashboardServer(options: DashboardOptions) {
     [options.apiKey ?? '', options.apiSecret ?? '', ...(options.redactValues ?? [])])); }));
   app.get('/api/evidence', route(async (_req, res) => { res.set('Cache-Control', 'no-store').json(await engine.evidence()); }));
   app.get('/api/evidence/:id', route(async (req, res) => {
-    const id = z.string().regex(/^(?:(?:bt|sh)-[a-f0-9]{24}|(?:paper|matrix|validation|strategy)-[a-f0-9]{12}|latest-shadow|workspace-audit)$/).parse(req.params['id']);
+    const id = z.string().regex(/^(?:(?:bt|sh)-[a-f0-9]{24}|(?:sb|paper|matrix|validation|strategy)-[a-f0-9]{12}|latest-shadow|workspace-audit)$/).parse(req.params['id']);
     const result = await engine.export(id, 'json'); res.set('Cache-Control', 'no-store').type('json').send(result.content);
   }));
   app.get('/api/workspace', route(async (_req, res) => {
@@ -163,6 +167,7 @@ export async function createDashboardServer(options: DashboardOptions) {
     const persistence = await workspace.verifyPersistence();
     const privateHttp = /_HTTP_(\d{3})$/.exec(latestReport?.account.error ?? '');
     res.set('Cache-Control', 'no-store').json({ ...state, trackedCoins: workspace.trackedCoins(), dataLake: await engine.dataLake.inventory(), settings: effectiveWorkspaceSettings(state.settings), shadowReport: latestReport, backtestReports: (await store.list()).filter(r => r.mode === 'BACKTEST'),
+      strategyCatalog: engine.listStrategyCatalog().strategies, savedBacktests: (await engine.savedBacktests.list()).savedBacktests,
       connections: { rest: { credentialsConfigured: Boolean(options.apiKey?.trim() && options.apiSecret?.trim()),
         fingerprintPrefix: latestReport?.account.fingerprint ? `${latestReport.account.fingerprint.slice(0, 12)}…` : null,
         http: options.connectionSnapshot?.() ?? { lastHttpStatus: privateHttp ? Number(privateHttp[1]) : null, observedAtMs: null, source: privateHttp ? 'Retained private account error' : 'No HTTP status captured' },
@@ -212,8 +217,33 @@ export async function createDashboardServer(options: DashboardOptions) {
   }));
   app.get('/api/data/inventory', route(async (_req, res) => { res.json(await engine.dataLake.inventory()); }));
   app.post('/api/data/history', workRoute('DATA_LAKE', async (req, res) => { res.json(await engine.historicalAction(req.body)); }));
-  app.get('/api/strategies', (_req, res) => { res.json({ strategies: workspace.snapshot().savedStrategies }); });
+  app.get('/api/strategies/catalog', route(async (req, res) => { res.json(engine.listStrategyCatalog(req.query)); }));
+  app.get('/api/catalog/strategies', route(async (req, res) => { res.json(engine.listStrategyCatalog(req.query)); }));
+  app.get('/api/strategies', route(async (req, res) => { res.json(engine.listStrategies(req.query)); }));
   app.post('/api/strategies', route(async (req, res) => { res.status(201).json(await engine.saveStrategy(req.body)); }));
+  app.get('/api/strategies/:id/revisions', route(async (req, res) => { res.json(engine.listStrategyRevisions(String(req.params['id']))); }));
+  app.put('/api/strategies/:id', route(async (req, res) => { res.json(await engine.updateStrategyRevision(String(req.params['id']), req.body)); }));
+  app.patch('/api/strategies/:id', route(async (req, res) => { res.json(await engine.updateStrategyRevision(String(req.params['id']), req.body)); }));
+  app.post('/api/strategies/:id/duplicate', route(async (req, res) => { res.status(201).json(await engine.duplicateStrategy(String(req.params['id']), req.body)); }));
+  app.post('/api/strategies/:id/rename', route(async (req, res) => { res.json(await engine.renameStrategy(String(req.params['id']), req.body)); }));
+  app.post('/api/strategies/:id/restore-defaults', route(async (req, res) => { z.object({}).strict().parse(req.body ?? {}); res.json(await engine.restoreStrategyDefaults(String(req.params['id']))); }));
+  app.post('/api/strategies/:id/archive', route(async (req, res) => { res.json(await engine.archiveStrategy(String(req.params['id']), req.body)); }));
+  app.get('/api/saved-backtests', route(async (req, res) => { res.set('Cache-Control', 'no-store').json(await engine.savedBacktests.list(req.query)); }));
+  app.post('/api/saved-backtests', route(async (req, res) => { res.status(201).json(await engine.saveCuratedBacktest(req.body)); }));
+  // Keep /compare before /:id so "compare" is never treated as a saved backtest ID.
+  app.post('/api/saved-backtests/compare', route(async (req, res) => { res.json(await engine.savedBacktests.compare(req.body)); }));
+  app.get('/api/saved-backtests/:id', route(async (req, res) => { res.set('Cache-Control', 'no-store').json(await engine.savedBacktests.get(String(req.params['id']))); }));
+  app.patch('/api/saved-backtests/:id', route(async (req, res) => { res.json(await engine.savedBacktests.updateMetadata(String(req.params['id']), req.body)); }));
+  app.post('/api/saved-backtests/:id/duplicate', route(async (req, res) => { res.status(201).json(await engine.savedBacktests.duplicate(String(req.params['id']), req.body)); }));
+  app.delete('/api/saved-backtests/:id', route(async (req, res) => {
+    const query = z.object({ archive: z.enum(['true', 'false', '1', '0']).optional() }).strict().parse(req.query);
+    const archiveOnly = query.archive === 'true' || query.archive === '1';
+    res.json(await engine.savedBacktests.remove(String(req.params['id']), archiveOnly));
+  }));
+  app.post('/api/saved-backtests/:id/replay', route(async (req, res) => {
+    z.object({}).strict().parse(req.body ?? {});
+    res.json(await engine.replaySavedBacktest(String(req.params['id'])));
+  }));
   app.post('/api/matrix/run', workRoute('MATRIX', async (req, res) => { res.json(await engine.matrix(req.body)); }));
   app.post('/api/validation/run', workRoute('VALIDATION', async (req, res) => { res.json(await engine.validate(req.body)); }));
   app.get('/api/matrix', (_req, res) => { res.json({ runs: workspace.snapshot().researchRuns.filter(r => r.type === 'MATRIX') }); });
@@ -252,13 +282,17 @@ export async function createDashboardServer(options: DashboardOptions) {
     if (error instanceof StrategyError && ['INVALID_STRATEGY_PARAMETER', 'STRATEGY_INPUT_INVALID'].includes(error.code)) { res.status(400).json({ error: error.code }); return; }
     if (error instanceof z.ZodError) { res.status(400).json({ error: 'INVALID_REQUEST', fields: error.issues.map(issue => ({ field: issue.path.join('.'), message: issue.message })) }); return; }
     const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === 'ENOENT' || (error instanceof Error && ['INVALID_REPORT_ID', 'REPORT_UNAVAILABLE', 'DATASET_NOT_FOUND', 'ALERT_NOT_FOUND', 'PAPER_SESSION_NOT_FOUND'].includes(error.message))) { res.status(404).json({ error: 'WORKSPACE_RESOURCE_NOT_FOUND' }); return; }
+    if (code === 'ENOENT' || (error instanceof Error && ['INVALID_REPORT_ID', 'REPORT_UNAVAILABLE', 'REPORT_NOT_FOUND', 'DATASET_NOT_FOUND', 'ALERT_NOT_FOUND', 'PAPER_SESSION_NOT_FOUND', 'STRATEGY_NOT_FOUND', 'SAVED_BACKTEST_NOT_FOUND'].includes(error.message))) { res.status(404).json({ error: 'WORKSPACE_RESOURCE_NOT_FOUND' }); return; }
     if (error instanceof SyntaxError || (error as { status?: number } | null)?.status === 413) { res.status(400).json({ error: 'INVALID_JSON_BODY' }); return; }
-    const conflict = new Set(['OPERATOR_STOPPED', 'RUN_IN_PROGRESS', 'SYNC_JOB_CHANGED', 'PAPER_SESSION_PAUSED', 'PAPER_STEP_CONFLICT', 'PAPER_BACKFILL_REQUIRED', 'PAPER_CANDLE_REVISION', 'PAPER_HISTORY_LIMIT', 'WORKSPACE_CAPACITY_LIMIT']);
+    const conflict = new Set(['OPERATOR_STOPPED', 'RUN_IN_PROGRESS', 'SYNC_JOB_CHANGED', 'PAPER_SESSION_PAUSED', 'PAPER_STEP_CONFLICT', 'PAPER_BACKFILL_REQUIRED', 'PAPER_CANDLE_REVISION', 'PAPER_HISTORY_LIMIT', 'WORKSPACE_CAPACITY_LIMIT', 'DUPLICATE_STRATEGY_NAME']);
     if (error instanceof Error && conflict.has(error.message)) { res.status(409).json({ error: error.message }); return; }
-    const badRequest = new Set(['INVALID_HISTORY_WINDOW', 'INVALID_DATA_LAKE_TARGET', 'COIN_NOT_TRACKED', 'CATALOG_COIN_UNAVAILABLE', 'INVALID_TIMEZONE', 'INVALID_VALIDATION_SPLIT', 'VALIDATION_FOLD_TOO_SMALL', 'MATRIX_CELL_LIMIT', 'INVALID_EXPORT_FORMAT', 'EXPORT_LEDGER_UNAVAILABLE', 'INVALID_PROTECTIVE_DISTANCE', 'INVALID_STRATEGY_TIMEFRAMES']);
-    if (error instanceof Error && badRequest.has(error.message)) { res.status(400).json({ error: error.message }); return; }
-    const safe = new Set(['INCOMPLETE_CANDLE_HISTORY', 'CONFLICTING_CANDLE', 'INVALID_CANDLE', 'FUTURE_HISTORY_REFUSED', 'INR_CONVERSION_REQUIRED', 'DATASET_INVALID', 'EVIDENCE_INTEGRITY_FAILED']);
+    const badRequest = new Set(['INVALID_HISTORY_WINDOW', 'INVALID_DATA_LAKE_TARGET', 'COIN_NOT_TRACKED', 'CATALOG_COIN_UNAVAILABLE', 'INVALID_TIMEZONE', 'INVALID_VALIDATION_SPLIT', 'VALIDATION_FOLD_TOO_SMALL', 'MATRIX_CELL_LIMIT', 'INVALID_EXPORT_FORMAT', 'EXPORT_LEDGER_UNAVAILABLE', 'INVALID_PROTECTIVE_DISTANCE', 'INVALID_STRATEGY_TIMEFRAMES', 'INVALID_MATRIX_PARAMETER', 'INVALID_SAVED_BACKTEST_COMPARE', 'STRATEGY_REVISION_MISMATCH']);
+    const badRequestPrefixes = ['INVALID_STRATEGY_PARAMETERS:', 'UNSUPPORTED_PROVIDER_CAPABILITY:', 'UNSUPPORTED_TEMPLATE:'];
+    if (error instanceof Error && (badRequest.has(error.message) || badRequestPrefixes.some(prefix => error.message.startsWith(prefix)))) {
+      res.status(400).json({ error: error.message.split(':')[0] ?? error.message });
+      return;
+    }
+    const safe = new Set(['INCOMPLETE_CANDLE_HISTORY', 'CONFLICTING_CANDLE', 'INVALID_CANDLE', 'FUTURE_HISTORY_REFUSED', 'INR_CONVERSION_REQUIRED', 'DATASET_INVALID', 'EVIDENCE_INTEGRITY_FAILED', 'SAVED_BACKTEST_INTEGRITY_FAILED', 'REPLAY_NETWORK_FORBIDDEN']);
     res.status(502).json({ error: error instanceof Error && safe.has(error.message) ? error.message : 'PROVIDER_OR_REPORT_OPERATION_FAILED' });
   });
   return { app, workspace, engine, stop: async () => { stopping = true; abort.abort(); await engine.waitForSync(); } };

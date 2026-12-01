@@ -1,21 +1,67 @@
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import { mapInstrumentToMetadata } from '../coin-runtime';
-import { backtestConfigSchema, futuresConfigSchema, withFuturesStrategyDefaults, strategyParameters, fundingLabel, parseBacktestConfig, fetchHistoricalCandles, HistoricalStrategySession, PracticalBacktestRunner, researchPair, timeframeResolution,
-  type PracticalBacktestConfig, type PracticalBacktestReport } from '../integration/coindcx/live/practical-backtest-runner';
-import { WorkspaceStore, auditWorkspace, alertWorkspace, workspaceId, workspaceSettingsSchema, effectiveWorkspaceSettings, type PaperSession, type WorkspaceState } from './workspace-store';
+import { Decimal } from '../core/decimal/decimal';
+import {
+  RESEARCH_CAPABILITY_CONTRACT,
+  STRATEGY_CATALOG,
+  assertTemplateOfflineEvaluatable,
+  getStrategyCatalogEntry,
+  validateCatalogParameters,
+} from '../strategies';
+import {
+  backtestConfigSchema,
+  futuresConfigSchema,
+  strategyParameters,
+  fundingLabel,
+  parseBacktestConfig,
+  fetchHistoricalCandles,
+  HistoricalStrategySession,
+  PracticalBacktestRunner,
+  researchPair,
+  timeframeResolution,
+  type BacktestInstrumentSource,
+  type PracticalBacktestConfig,
+  type PracticalBacktestReport,
+} from '../integration/coindcx/live/practical-backtest-runner';
+import { resolveBacktestStrategyDefaults } from '../integration/coindcx/live/practical-backtest-delta-adapter';
+import {
+  WorkspaceStore,
+  auditWorkspace,
+  alertWorkspace,
+  workspaceId,
+  workspaceSettingsSchema,
+  effectiveWorkspaceSettings,
+  effectiveSavedStrategy,
+  type EffectiveSavedStrategyRecord,
+  type PaperSession,
+  type SavedStrategyRecord,
+  type WorkspaceState,
+} from './workspace-store';
 import { evidenceDigest, redactEvidence } from './evidence';
 import { WorkspaceDatasetStore, storeCandle } from './workspace-data';
 import { stepPaperSession } from './paper-engine';
 import type { DashboardOptions } from './server';
 import { DashboardReportStore } from './report-store';
 import { DataLake } from './data-lake';
-import { aggregateMinutes, MINUTE_MS } from '../market-data/historical-minute-archive';
+import {
+  ENGINE_POLICY_VERSION,
+  SavedBacktestsStore,
+  computeDatasetHashFromCandles,
+  computeDatasetHashFromMinutes,
+  saveCuratedBacktestInputSchema,
+  type SavedBacktestEntry,
+} from './saved-backtests-store';
+import { buildBacktestChartSeries, type BacktestChartSeriesPayload } from './chart-series';
+import { aggregateMinutes, missingMinuteRanges, MINUTE_MS } from '../market-data/historical-minute-archive';
+import type { RestCandleRecord } from '../market-data/rest-candle-reader';
 
 const coins = z.array(backtestConfigSchema.shape.coin).min(1).max(500).default(['SOL']);
+const matrixGridValue = z.union([z.number().finite(), z.boolean(), z.string().max(100)]);
 const researchSchema = backtestConfigSchema.omit({ coin: true }).extend({ coins,
   fastPeriods: z.array(z.number().int().min(1).max(200)).min(1).max(8).default([5, 9]),
   slowPeriods: z.array(z.number().int().min(2).max(200)).min(1).max(8).default([21, 30]),
+  parameterGrid: z.record(z.array(matrixGridValue).min(1).max(16)).optional(),
 }).strict();
 const validationSchema = researchSchema.extend({ bars: z.number().int().min(150).max(1000).default(600),
   trainPercent: z.number().int().min(30).max(70).default(60), oosPercent: z.number().int().min(15).max(40).default(20),
@@ -24,7 +70,38 @@ const presetSchema = z.object({ name: z.string().trim().min(1).max(100), strateg
   ...futuresConfigSchema.shape, gstRatePct: backtestConfigSchema.shape.gstRatePct.default(18), maxOrderNotionalInr: backtestConfigSchema.shape.maxOrderNotionalInr,
   timeframe: backtestConfigSchema.shape.timeframe, parameters: z.record(z.unknown()).default({}),
   slMode: backtestConfigSchema.shape.stopLossMode, slValue: backtestConfigSchema.shape.stopLossValue,
-  tpMode: backtestConfigSchema.shape.takeProfitMode, tpValue: backtestConfigSchema.shape.takeProfitValue }).strict();
+  tpMode: backtestConfigSchema.shape.takeProfitMode, tpValue: backtestConfigSchema.shape.takeProfitValue,
+  coinAssignment: z.union([z.literal('ALL'), backtestConfigSchema.shape.coin]).optional(),
+  archived: z.boolean().optional() }).strict();
+const presetPatchSchema = z.object({ name: z.string().trim().min(1).max(100).optional(),
+  ...futuresConfigSchema.shape, gstRatePct: backtestConfigSchema.shape.gstRatePct.optional(),
+  maxOrderNotionalInr: backtestConfigSchema.shape.maxOrderNotionalInr.optional(),
+  timeframe: backtestConfigSchema.shape.timeframe.optional(),
+  parameters: z.record(z.unknown()).optional(),
+  slMode: backtestConfigSchema.shape.stopLossMode.optional(),
+  slValue: backtestConfigSchema.shape.stopLossValue.optional(),
+  tpMode: backtestConfigSchema.shape.takeProfitMode.optional(),
+  tpValue: backtestConfigSchema.shape.takeProfitValue.optional(),
+  coinAssignment: z.union([z.literal('ALL'), backtestConfigSchema.shape.coin]).optional(),
+  archived: z.boolean().optional() }).partial().strict();
+const strategyCatalogQuerySchema = z.object({
+  category: z.string().max(40).optional(),
+  origin: z.string().max(40).optional(),
+  timeframe: backtestConfigSchema.shape.timeframe.optional(),
+  q: z.string().max(100).optional(),
+}).strict();
+const savedStrategyFilterSchema = z.object({
+  category: z.string().max(40).optional(),
+  coin: z.string().max(24).optional(),
+  timeframe: backtestConfigSchema.shape.timeframe.optional(),
+  includeArchived: z.union([z.boolean(), z.enum(['true', 'false', '1', '0'])]).optional(),
+  q: z.string().max(100).optional(),
+}).strict();
+const chartQuerySchema = z.object({
+  offset: z.coerce.number().int().min(0).max(100_000).optional(),
+  limit: z.coerce.number().int().min(1).max(50_000).optional(),
+  maxBars: z.coerce.number().int().min(50).max(5000).optional(),
+}).strict();
 const settingsSchema = workspaceSettingsSchema.extend({ timezone: z.string().min(1).max(100) }).partial().strict();
 const syncSchema = backtestConfigSchema.extend({ coin: backtestConfigSchema.shape.coin.default('SOL') })
   .pick({ coin: true, timeframe: true, bars: true, endTimeMs: true }).strict();
@@ -32,10 +109,19 @@ type SnapshotSyncConfig = z.infer<typeof syncSchema>;
 export interface MatrixCell { coin: string; parameters: Record<string, unknown>; status: 'COMPLETED' | 'INVALID'; reason: string | null;
   runId: string | null; summary: PracticalBacktestReport['summary'] | null; rank: number | null }
 const rankScore = (s: PracticalBacktestReport['summary']): number => s.profitFactor ?? (s.netPnlInr > 0 && s.totalTrades > 0 ? Number.MAX_SAFE_INTEGER : -1);
+function hashStrategyParams(params: Readonly<Record<string, unknown>>): string {
+  const sorted = Object.fromEntries(
+    Object.entries(params)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
+  return evidenceDigest(sorted);
+}
 
 export class WorkspaceEngine {
   readonly datasets: WorkspaceDatasetStore;
   readonly dataLake: DataLake;
+  readonly savedBacktests: SavedBacktestsStore;
   #stopped: boolean;
   #epoch = 0;
   #syncActive = false;
@@ -44,6 +130,7 @@ export class WorkspaceEngine {
   constructor(readonly store: WorkspaceStore, readonly options: DashboardOptions, readonly reports: DashboardReportStore, readonly signal: AbortSignal) {
     this.datasets = new WorkspaceDatasetStore(store.root); this.#stopped = store.snapshot().operations.admissionStopped;
     this.dataLake = new DataLake(store, options.client, () => options.clock.nowMs(), signal);
+    this.savedBacktests = new SavedBacktestsStore(store.root, () => options.clock.nowMs());
   }
   public get admissionStopped(): boolean { return this.#stopped; }
   public admission(): number { if (this.#stopped) throw new Error('OPERATOR_STOPPED'); return this.#epoch; }
@@ -63,18 +150,283 @@ export class WorkspaceEngine {
     });
     if (!stop && epoch === this.#epoch) this.#stopped = false; return result;
   }
+  public listStrategyCatalog(rawQuery: unknown = {}) {
+    const query = strategyCatalogQuerySchema.parse(rawQuery);
+    const q = query.q?.trim().toLowerCase();
+    const minutesFilter = query.timeframe ? Number(timeframeResolution[query.timeframe]) : null;
+    const strategies = STRATEGY_CATALOG
+      .filter(entry => {
+        if (query.category && entry.category !== query.category.toUpperCase()) return false;
+        if (query.origin && entry.origin !== query.origin.toUpperCase()) return false;
+        if (minutesFilter !== null && !entry.supportedTimeframes.includes(minutesFilter as 15)) return false;
+        if (q) {
+          const hay = [entry.id, entry.displayName, entry.category, entry.description, entry.sourceRuleId ?? ''].join(' ').toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .map(entry => {
+        const tfMatch = Object.entries(timeframeResolution).find(([, mins]) => Number(mins) === entry.defaultTimeframeMinutes);
+        return {
+          ...entry,
+          defaultTimeframe: tfMatch?.[0] ?? '15m',
+          parameterGroups: {
+            SIGNAL: entry.parameters.filter(p => p.scope === 'SIGNAL'),
+            MACRO_COST: entry.parameters.filter(p => p.scope === 'MACRO_COST'),
+            SESSION: entry.parameters.filter(p => p.scope === 'SESSION'),
+          },
+          defaults: Object.fromEntries(entry.parameters.map(p => [p.key, p.defaultValue])),
+          entryRuleSummary: entry.description,
+        };
+      });
+    return {
+      strategies,
+      total: strategies.length,
+      capabilities: RESEARCH_CAPABILITY_CONTRACT,
+    };
+  }
+  public listStrategies(rawQuery: unknown = {}): { readonly strategies: readonly EffectiveSavedStrategyRecord[]; readonly total: number } {
+    const query = savedStrategyFilterSchema.parse(rawQuery);
+    const hasFilter = Object.values(query).some(v => v !== undefined);
+    const includeArchived = !hasFilter || query.includeArchived === true || query.includeArchived === 'true' || query.includeArchived === '1';
+    const q = query.q?.trim().toLowerCase();
+    const coinFilter = query.coin?.trim().toUpperCase();
+    const strategies = this.store.snapshot().savedStrategies
+      .map(effectiveSavedStrategy)
+      .filter(item => {
+        if (!includeArchived && item.archived) return false;
+        if (query.category) {
+          const cat = getStrategyCatalogEntry(item.strategy)?.category;
+          if (cat !== query.category.toUpperCase()) return false;
+        }
+        if (coinFilter && item.coinAssignment !== 'ALL' && item.coinAssignment !== coinFilter) return false;
+        if (query.timeframe && item.timeframe !== query.timeframe) return false;
+        if (q && ![item.name, item.strategy, item.coinAssignment, item.timeframe].join(' ').toLowerCase().includes(q)) return false;
+        return true;
+      });
+    return { strategies, total: strategies.length };
+  }
+  public listStrategyRevisions(id: string): { readonly strategyId: string; readonly revisions: readonly EffectiveSavedStrategyRecord[] } {
+    const state = this.store.snapshot();
+    const archivedRevs = (state.strategyRevisions ?? []).map(effectiveSavedStrategy);
+    const activeTips = state.savedStrategies.map(effectiveSavedStrategy);
+    const byId = new Map<string, EffectiveSavedStrategyRecord>();
+    for (const item of [...archivedRevs, ...activeTips]) byId.set(item.id, item);
+    const anchor = byId.get(id);
+    if (!anchor) throw new Error('STRATEGY_NOT_FOUND');
+
+    // Walk backward via parentRevisionId to find lineage root, then include all revisions sharing that root or parent chain.
+    const chainIds = new Set<string>([anchor.id]);
+    let cursor: EffectiveSavedStrategyRecord | undefined = anchor;
+    while (cursor?.parentRevisionId && byId.has(cursor.parentRevisionId) && !chainIds.has(cursor.parentRevisionId)) {
+      chainIds.add(cursor.parentRevisionId);
+      cursor = byId.get(cursor.parentRevisionId);
+    }
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const candidate of byId.values()) {
+        if (!chainIds.has(candidate.id) && candidate.parentRevisionId && chainIds.has(candidate.parentRevisionId)) {
+          chainIds.add(candidate.id);
+          grew = true;
+        }
+      }
+    }
+    const revisions = [...byId.values()]
+      .filter(r => chainIds.has(r.id))
+      .sort((a, b) => b.revision - a.revision || b.updatedAtMs - a.updatedAtMs);
+    return { strategyId: id, revisions };
+  }
   public async saveStrategy(input: unknown) {
-    const preset = presetSchema.parse(withFuturesStrategyDefaults(input));
+    const defaulted = resolveBacktestStrategyDefaults(input);
+    const preset = presetSchema.parse(defaulted);
+    if (preset.coinAssignment && preset.coinAssignment !== 'ALL') {
+      this.store.assertTracked(preset.coinAssignment);
+    }
     const config = parseBacktestConfig({ coin: this.store.snapshot().settings.defaultCoin, strategy: preset.strategy, timeframe: preset.timeframe,
       parameters: preset.parameters, ...futuresConfigSchema.strip().parse(preset), maxOrderNotionalInr: preset.maxOrderNotionalInr,
       stopLossMode: preset.slMode, stopLossValue: preset.slValue, takeProfitMode: preset.tpMode, takeProfitValue: preset.tpValue });
     const parameters = this.validateStrategy(config);
     return this.store.mutate(state => {
-      const existing = state.savedStrategies.find(p => p.name.toLowerCase() === preset.name.toLowerCase());
-      const saved = { ...preset, ...futuresConfigSchema.strip().parse(config), parameters: { ...parameters }, id: existing?.id ?? workspaceId(state, 'strategy'), updatedAtMs: this.options.clock.nowMs() };
-      if (existing) state.savedStrategies[state.savedStrategies.indexOf(existing)] = saved; else state.savedStrategies.push(saved);
-      auditWorkspace(state, saved.updatedAtMs, 'STRATEGY_SAVED', saved.id, { name: saved.name, strategy: saved.strategy }); return saved;
+      const now = this.options.clock.nowMs();
+      const nowIso = new Date(now).toISOString();
+      const existingIdx = state.savedStrategies.findIndex(p => p.name.toLowerCase() === preset.name.toLowerCase());
+      const existing = existingIdx >= 0 ? state.savedStrategies[existingIdx]! : undefined;
+      state.strategyRevisions ??= [];
+      if (existing && !state.strategyRevisions.some(r => r.id === existing.id)) {
+        state.strategyRevisions.push(existing);
+      }
+      const createdAtMs = existing ? (existing.createdAtMs ?? existing.updatedAtMs) : now;
+      const saved: SavedStrategyRecord = {
+        ...preset,
+        ...futuresConfigSchema.strip().parse(config),
+        parameters: { ...parameters },
+        id: workspaceId(state, 'strategy'),
+        revision: existing ? (existing.revision ?? 1) + 1 : 1,
+        parentRevisionId: existing ? existing.id : null,
+        archived: preset.archived ?? (existing?.archived ?? false),
+        coinAssignment: preset.coinAssignment ?? (existing?.coinAssignment ?? 'ALL'),
+        createdAtMs,
+        createdAt: existing?.createdAt ?? new Date(createdAtMs).toISOString(),
+        updatedAtMs: now,
+        updatedAt: nowIso,
+      };
+      if (existingIdx >= 0) state.savedStrategies[existingIdx] = saved;
+      else state.savedStrategies.push(saved);
+      state.strategyRevisions.push(saved);
+      state.strategyRevisions = state.strategyRevisions.slice(-2000);
+      auditWorkspace(state, now, existing ? 'STRATEGY_REVISION_CREATED' : 'STRATEGY_SAVED', saved.id, {
+        name: saved.name, strategy: saved.strategy, revision: saved.revision ?? 1, parentRevisionId: saved.parentRevisionId ?? null,
+      });
+      return effectiveSavedStrategy(saved);
     });
+  }
+  public async updateStrategyRevision(id: string, input: unknown) {
+    const patch = presetPatchSchema.parse(input);
+    const snapshot = this.store.snapshot();
+    const existing = snapshot.savedStrategies.find(s => s.id === id);
+    if (!existing) throw new Error('STRATEGY_NOT_FOUND');
+    const eff = effectiveSavedStrategy(existing);
+    if (patch.coinAssignment && patch.coinAssignment !== 'ALL') {
+      this.store.assertTracked(patch.coinAssignment);
+    }
+    const nextName = patch.name ?? eff.name;
+    const collision = snapshot.savedStrategies.find(
+      s => s.id !== existing.id && !effectiveSavedStrategy(s).archived && s.name.toLowerCase() === nextName.toLowerCase(),
+    );
+    if (collision) throw new Error('DUPLICATE_STRATEGY_NAME');
+
+    const mergedBody = {
+      name: nextName,
+      strategy: eff.strategy,
+      leverage: patch.leverage ?? eff.leverage,
+      marginMode: patch.marginMode ?? eff.marginMode,
+      maintenanceMarginRateBps: patch.maintenanceMarginRateBps ?? eff.maintenanceMarginRateBps,
+      liquidationFeeBps: patch.liquidationFeeBps ?? eff.liquidationFeeBps,
+      trailingStopPct: patch.trailingStopPct ?? eff.trailingStopPct,
+      trailingActivationPct: patch.trailingActivationPct ?? eff.trailingActivationPct,
+      fundingMode: patch.fundingMode ?? eff.fundingMode,
+      fundingRateBpsPer8h: patch.fundingRateBpsPer8h ?? eff.fundingRateBpsPer8h,
+      slAtrMult: patch.slAtrMult ?? eff.slAtrMult,
+      slMinPct: patch.slMinPct ?? eff.slMinPct,
+      slMaxPct: patch.slMaxPct ?? eff.slMaxPct,
+      tpAtrMult: patch.tpAtrMult ?? eff.tpAtrMult,
+      tpRrMultiple: patch.tpRrMultiple ?? eff.tpRrMultiple,
+      trailingAtrMult: patch.trailingAtrMult ?? eff.trailingAtrMult,
+      breakevenAt1R: patch.breakevenAt1R ?? eff.breakevenAt1R,
+      sizingMode: patch.sizingMode ?? eff.sizingMode,
+      riskPerTradePct: patch.riskPerTradePct ?? eff.riskPerTradePct,
+      gstRatePct: patch.gstRatePct ?? eff.gstRatePct,
+      cooldownBars: patch.cooldownBars ?? eff.cooldownBars,
+      exitOnOppositeSignal: patch.exitOnOppositeSignal ?? eff.exitOnOppositeSignal,
+      holdSignalOnZero: patch.holdSignalOnZero ?? eff.holdSignalOnZero,
+      use4hTrend200: patch.use4hTrend200 ?? eff.use4hTrend200,
+      use4hTrend100: patch.use4hTrend100 ?? eff.use4hTrend100,
+      costGateMult: patch.costGateMult ?? eff.costGateMult,
+      ...(patch.rtCost !== undefined ? { rtCost: patch.rtCost } : eff.rtCost !== undefined ? { rtCost: eff.rtCost } : {}),
+      maxOrderNotionalInr: patch.maxOrderNotionalInr ?? eff.maxOrderNotionalInr,
+      timeframe: patch.timeframe ?? eff.timeframe,
+      parameters: patch.parameters ?? eff.parameters,
+      slMode: patch.slMode ?? eff.slMode,
+      slValue: patch.slValue ?? eff.slValue,
+      tpMode: patch.tpMode ?? eff.tpMode,
+      tpValue: patch.tpValue ?? eff.tpValue,
+      coinAssignment: patch.coinAssignment ?? eff.coinAssignment,
+      archived: patch.archived ?? eff.archived,
+    };
+    const preset = presetSchema.parse(mergedBody);
+    const config = parseBacktestConfig({ coin: snapshot.settings.defaultCoin, strategy: preset.strategy, timeframe: preset.timeframe,
+      parameters: preset.parameters, ...futuresConfigSchema.strip().parse(preset), maxOrderNotionalInr: preset.maxOrderNotionalInr,
+      stopLossMode: preset.slMode, stopLossValue: preset.slValue, takeProfitMode: preset.tpMode, takeProfitValue: preset.tpValue });
+    const parameters = this.validateStrategy(config);
+
+    return this.store.mutate(state => {
+      const idx = state.savedStrategies.findIndex(s => s.id === id);
+      if (idx < 0) throw new Error('STRATEGY_NOT_FOUND');
+      const current = state.savedStrategies[idx]!;
+      const curEff = effectiveSavedStrategy(current);
+      state.strategyRevisions ??= [];
+      if (!state.strategyRevisions.some(r => r.id === current.id)) {
+        state.strategyRevisions.push(current);
+      }
+      const now = this.options.clock.nowMs();
+      const next: SavedStrategyRecord = {
+        ...preset,
+        ...futuresConfigSchema.strip().parse(config),
+        parameters: { ...parameters },
+        id: workspaceId(state, 'strategy'),
+        revision: curEff.revision + 1,
+        parentRevisionId: current.id,
+        archived: preset.archived ?? curEff.archived,
+        coinAssignment: preset.coinAssignment ?? curEff.coinAssignment,
+        createdAtMs: curEff.createdAtMs,
+        createdAt: curEff.createdAt,
+        updatedAtMs: now,
+        updatedAt: new Date(now).toISOString(),
+      };
+      state.savedStrategies[idx] = next;
+      state.strategyRevisions.push(next);
+      state.strategyRevisions = state.strategyRevisions.slice(-2000);
+      auditWorkspace(state, now, 'STRATEGY_REVISION_CREATED', next.id, {
+        name: next.name, revision: next.revision ?? 1, parentRevisionId: next.parentRevisionId ?? null,
+      });
+      return effectiveSavedStrategy(next);
+    });
+  }
+  public async duplicateStrategy(id: string, input: unknown = {}) {
+    const body = z.object({
+      name: z.string().trim().min(1).max(100).optional(),
+      coinAssignment: z.union([z.literal('ALL'), backtestConfigSchema.shape.coin]).optional(),
+    }).strict().parse(input ?? {});
+    if (body.coinAssignment && body.coinAssignment !== 'ALL') this.store.assertTracked(body.coinAssignment);
+    return this.store.mutate(state => {
+      const source = state.savedStrategies.find(s => s.id === id) ?? state.strategyRevisions?.find(s => s.id === id);
+      if (!source) throw new Error('STRATEGY_NOT_FOUND');
+      const eff = effectiveSavedStrategy(source);
+      const baseName = body.name ?? `${eff.name} (Copy)`;
+      let candidateName = baseName;
+      let suffix = 2;
+      while (state.savedStrategies.some(s => s.name.toLowerCase() === candidateName.toLowerCase())) {
+        if (body.name) throw new Error('DUPLICATE_STRATEGY_NAME');
+        candidateName = `${eff.name} (Copy ${suffix++})`;
+      }
+      const now = this.options.clock.nowMs();
+      const nowIso = new Date(now).toISOString();
+      const copy: SavedStrategyRecord = {
+        ...structuredClone(source),
+        id: workspaceId(state, 'strategy'),
+        name: candidateName,
+        revision: 1,
+        parentRevisionId: null,
+        archived: false,
+        coinAssignment: body.coinAssignment ?? eff.coinAssignment,
+        createdAtMs: now,
+        createdAt: nowIso,
+        updatedAtMs: now,
+        updatedAt: nowIso,
+      };
+      state.savedStrategies.push(copy);
+      state.strategyRevisions ??= [];
+      state.strategyRevisions.push(copy);
+      state.strategyRevisions = state.strategyRevisions.slice(-2000);
+      auditWorkspace(state, now, 'STRATEGY_DUPLICATED', copy.id, { sourceId: eff.id, name: copy.name });
+      return effectiveSavedStrategy(copy);
+    });
+  }
+  public async renameStrategy(id: string, input: unknown) {
+    const { name } = z.object({ name: z.string().trim().min(1).max(100) }).strict().parse(input);
+    return this.updateStrategyRevision(id, { name });
+  }
+  public async restoreStrategyDefaults(id: string) {
+    const current = this.store.snapshot().savedStrategies.find(s => s.id === id);
+    if (!current) throw new Error('STRATEGY_NOT_FOUND');
+    const validation = validateCatalogParameters(current.strategy, {});
+    const defaultParams = validation.ok ? { ...validation.normalized } : {};
+    return this.updateStrategyRevision(id, { parameters: defaultParams });
+  }
+  public async archiveStrategy(id: string, input: unknown = {}) {
+    const { archived } = z.object({ archived: z.boolean().default(true) }).strict().parse(input ?? {});
+    return this.updateStrategyRevision(id, { archived });
   }
   public async settings(input: unknown) {
     const update = settingsSchema.parse(input);
@@ -203,7 +555,7 @@ export class WorkspaceEngine {
   }
   public waitForSync(): Promise<void> { return this.#syncTask; }
   public async matrix(input: unknown) {
-    const request = researchSchema.parse(withFuturesStrategyDefaults(input)), epoch = this.admission();
+    const request = researchSchema.parse(resolveBacktestStrategyDefaults(input)), epoch = this.admission();
     request.coins.forEach(coin => this.store.assertTracked(coin));
     return this.job('MATRIX', async () => {
       const configs = this.candidates(request), endTimeMs = request.endTimeMs ?? this.options.clock.nowMs(), runner = this.runner();
@@ -226,7 +578,7 @@ export class WorkspaceEngine {
     });
   }
   public async validate(input: unknown) {
-    const request = validationSchema.parse(withFuturesStrategyDefaults(input)), epoch = this.admission();
+    const request = validationSchema.parse(resolveBacktestStrategyDefaults(input)), epoch = this.admission();
     request.coins.forEach(coin => this.store.assertTracked(coin));
     if (request.trainPercent + request.oosPercent > 85) throw new Error('INVALID_VALIDATION_SPLIT');
     return this.job('VALIDATION', async () => {
@@ -266,12 +618,277 @@ export class WorkspaceEngine {
         costStressMultiplier, foldPolicy: 'Chronological non-overlapping TRAIN/OOS/HOLDOUT; each fold starts flat and warms its own indicators. Holdout is excluded from selection and ranking.' });
     });
   }
+  public async saveCuratedBacktest(rawInput: unknown): Promise<SavedBacktestEntry> {
+    const input = saveCuratedBacktestInputSchema.parse(rawInput);
+    const inspection = await this.reports.inspect(input.runId);
+    if (inspection.integrity === 'FAILED') throw new Error('EVIDENCE_INTEGRITY_FAILED');
+    const rawReport = await this.reports.read(input.runId) as PracticalBacktestReport;
+    if (!rawReport || rawReport.mode !== 'BACKTEST') throw new Error('REPORT_NOT_FOUND');
+
+    const minutes = await this.dataLake.archive.read(rawReport.pair);
+    const historyStartMs = rawReport.warmup?.historyStartMs ?? rawReport.candles[0]?.timeMs ?? 0;
+    const evalEndMs = rawReport.warmup?.evaluationEndMs ?? rawReport.config.endTimeMs ?? Date.parse(rawReport.completedAtIso);
+    const archiveSlice = minutes.filter(m => m.openTimeMs >= historyStartMs && m.openTimeMs < evalEndMs);
+    const archiveCovers = historyStartMs > 0
+      && evalEndMs > historyStartMs
+      && archiveSlice.length > 0
+      && missingMinuteRanges(archiveSlice, { fromMs: historyStartMs, toMs: evalEndMs }).length === 0;
+
+    const datasetSource = archiveCovers ? 'LOCAL_1M_ARCHIVE' as const : 'REPORT_CANDLES' as const;
+    const datasetHash = archiveCovers
+      ? computeDatasetHashFromMinutes(archiveSlice)
+      : computeDatasetHashFromCandles(rawReport.candles, rawReport.pair, rawReport.config.timeframe);
+
+    const strategyRevisionId: string | null = input.strategyRevisionId ?? null;
+    let strategyRevision = `catalog:${getStrategyCatalogEntry(rawReport.config.strategy)?.version ?? '1.0.0'}`;
+    if (strategyRevisionId) {
+      const revs = this.listStrategyRevisions(strategyRevisionId).revisions;
+      const linked = revs.find(r => r.id === strategyRevisionId)!;
+      if (linked.strategy !== rawReport.config.strategy) {
+        throw new Error('STRATEGY_REVISION_MISMATCH');
+      }
+      strategyRevision = `rev:${linked.revision}`;
+    }
+
+    const paramsHash = hashStrategyParams(strategyParameters(rawReport.config));
+    const entry = await this.savedBacktests.save({
+      report: rawReport,
+      name: input.name,
+      notes: input.notes,
+      tags: input.tags,
+      datasetHash,
+      datasetSource,
+      strategyRevision,
+      strategyRevisionId,
+      paramsHash,
+    });
+    await this.store.mutate(state => {
+      auditWorkspace(state, this.options.clock.nowMs(), 'SAVED_BACKTEST_CREATED', entry.id, {
+        sourceRunId: rawReport.runId,
+        name: entry.name,
+        strategy: entry.summary.strategy,
+      });
+    });
+    return entry;
+  }
+  public async replaySavedBacktest(id: string) {
+    const sealed = await this.savedBacktests.get(id);
+    const original = sealed.report;
+    const tfMinutes = Number(timeframeResolution[original.config.timeframe]);
+    const stepMs = tfMinutes * MINUTE_MS;
+    const historyStartMs = original.warmup?.historyStartMs ?? original.candles[0]!.timeMs;
+    const evalEndMs = original.warmup?.evaluationEndMs ?? original.config.endTimeMs ?? (original.candles.at(-1)!.timeMs + stepMs);
+
+    const archiveMinutes = await this.dataLake.archive.read(original.pair);
+    const archiveSlice = archiveMinutes.filter(m => m.openTimeMs >= historyStartMs && m.openTimeMs < evalEndMs);
+    const archiveCovers = archiveSlice.length > 0 && missingMinuteRanges(archiveSlice, { fromMs: historyStartMs, toMs: evalEndMs }).length === 0;
+
+    let strategyRevisionMatch = true;
+    let currentStrategyRevision = `catalog:${getStrategyCatalogEntry(original.config.strategy)?.version ?? '1.0.0'}`;
+    if (sealed.fingerprint.strategyRevisionId) {
+      try {
+        const revisions = this.listStrategyRevisions(sealed.fingerprint.strategyRevisionId).revisions;
+        const tip = revisions[0];
+        if (!tip) {
+          strategyRevisionMatch = false;
+          currentStrategyRevision = 'MISSING';
+        } else {
+          currentStrategyRevision = `rev:${tip.revision}`;
+          strategyRevisionMatch = tip.id === sealed.fingerprint.strategyRevisionId
+            && currentStrategyRevision === sealed.fingerprint.strategyRevision
+            && !tip.archived;
+        }
+      } catch {
+        strategyRevisionMatch = false;
+        currentStrategyRevision = 'MISSING';
+      }
+    } else {
+      strategyRevisionMatch = currentStrategyRevision === sealed.fingerprint.strategyRevision;
+    }
+
+    const enginePolicyVersionMatch = ENGINE_POLICY_VERSION === sealed.fingerprint.enginePolicyVersion;
+    const currentParamsHash = hashStrategyParams(strategyParameters(original.config));
+    const paramsHashMatch = currentParamsHash === sealed.fingerprint.paramsHash;
+
+    if (sealed.fingerprint.datasetSource === 'LOCAL_1M_ARCHIVE' && !archiveCovers) {
+      const driftReasons = [
+        'LOCAL_ARCHIVE_INCOMPLETE',
+        'DATASET_HASH_CHANGED',
+        ...(!strategyRevisionMatch ? ['STRATEGY_REVISION_CHANGED'] : []),
+        ...(!enginePolicyVersionMatch ? ['ENGINE_POLICY_VERSION_CHANGED'] : []),
+        ...(!paramsHashMatch ? ['PARAMS_HASH_CHANGED'] : []),
+        'REPORT_HASH_CHANGED',
+      ];
+      return {
+        savedBacktestId: id,
+        status: 'DRIFT_DETECTED' as const,
+        driftReasons,
+        checks: {
+          datasetHashMatch: false,
+          strategyRevisionMatch,
+          enginePolicyVersionMatch,
+          paramsHashMatch,
+          reportHashMatch: false,
+        },
+        original: {
+          runId: original.runId,
+          fingerprint: sealed.fingerprint,
+          summary: original.summary,
+        },
+        replayed: null,
+        diff: null,
+      };
+    }
+
+    const useArchive = archiveCovers && (sealed.fingerprint.datasetSource === 'LOCAL_1M_ARCHIVE' || original.protectionMode === '1M');
+    const htfCandles: RestCandleRecord[] = useArchive
+      ? [...aggregateMinutes(archiveSlice, tfMinutes, { fromMs: historyStartMs, toMs: evalEndMs })]
+      : original.candles.map(c => ({
+        pair: original.pair,
+        openTimeMs: c.timeMs,
+        open: new Decimal(c.open),
+        high: new Decimal(c.high),
+        low: new Decimal(c.low),
+        close: new Decimal(c.close),
+        volume: new Decimal(c.volume),
+        quoteVolume: null,
+      }));
+    const currentDatasetHash = useArchive
+      ? computeDatasetHashFromMinutes(archiveSlice)
+      : computeDatasetHashFromCandles(original.candles, original.pair, original.config.timeframe);
+
+    const reconstructedInstrument: BacktestInstrumentSource = {
+      pair: original.pair,
+      kind: 'perpetual',
+      quoteCurrency: 'USDT',
+      marginCurrency: 'INR',
+      quantityIncrement: new Decimal(original.instrument.quantityIncrement),
+      minQuantity: new Decimal(original.instrument.minQuantity),
+      minTradeSize: new Decimal(original.instrument.minQuantity),
+      minNotional: new Decimal(original.instrument.minNotionalInr).div(original.conversion.inrPerUsdt),
+      unitContractValue: new Decimal(original.instrument.contractMultiplier),
+      ...(original.instrument.tickSize ? { priceIncrement: new Decimal(original.instrument.tickSize) } : {}),
+    };
+
+    const replayRunner = new PracticalBacktestRunner({
+      client: {
+        getCandles: async () => { throw new Error('REPLAY_NETWORK_FORBIDDEN'); },
+        getInrFuturesInstrument: async () => reconstructedInstrument,
+      },
+      nowMs: () => Math.max(this.options.clock.nowMs(), evalEndMs),
+      readInrPerUsdt: async () => original.conversion.inrPerUsdt,
+      signal: this.signal,
+      archive: this.dataLake.archive,
+    });
+
+    const configKeys = Object.keys(original.config);
+    const fillIdx = configKeys.indexOf('fillLiquidity');
+    const replayInput: Record<string, unknown> = { ...original.config };
+    if (original.conversion.source === 'CURRENT_PROVIDER_SNAPSHOT') {
+      delete replayInput['inrPerUsdt'];
+      if (configKeys.indexOf('inrPerUsdt') < configKeys.indexOf('endTimeMs')) {
+        delete replayInput['endTimeMs'];
+      }
+    }
+    if (fillIdx >= 0) {
+      if (configKeys.indexOf('fundingMode') > fillIdx) {
+        delete replayInput['fundingMode'];
+      }
+      if (configKeys.indexOf('fundingRateBpsPer8h') > fillIdx && original.config.fundingRateBpsPer8h === 1) {
+        delete replayInput['fundingRateBpsPer8h'];
+      }
+    }
+
+    const replayedReport = await replayRunner.runOnCandles(
+      replayInput,
+      htfCandles,
+      useArchive ? archiveSlice : undefined,
+    );
+
+    const replayedReportHash = evidenceDigest(replayedReport);
+    const datasetHashMatch = currentDatasetHash === sealed.fingerprint.datasetHash;
+    const reportHashMatch = replayedReportHash === sealed.fingerprint.reportHash;
+
+    const driftReasons: string[] = [];
+    if (!datasetHashMatch) driftReasons.push('DATASET_HASH_CHANGED');
+    if (!strategyRevisionMatch) driftReasons.push('STRATEGY_REVISION_CHANGED');
+    if (!enginePolicyVersionMatch) driftReasons.push('ENGINE_POLICY_VERSION_CHANGED');
+    if (!paramsHashMatch) driftReasons.push('PARAMS_HASH_CHANGED');
+    if (!reportHashMatch) driftReasons.push('REPORT_HASH_CHANGED');
+
+    const status = driftReasons.length === 0 ? 'EXACT_MATCH' as const : 'DRIFT_DETECTED' as const;
+    return {
+      savedBacktestId: id,
+      status,
+      driftReasons,
+      checks: {
+        datasetHashMatch,
+        strategyRevisionMatch,
+        enginePolicyVersionMatch,
+        paramsHashMatch,
+        reportHashMatch,
+      },
+      original: {
+        runId: original.runId,
+        fingerprint: sealed.fingerprint,
+        summary: original.summary,
+      },
+      replayed: {
+        runId: replayedReport.runId,
+        fingerprint: {
+          datasetHash: currentDatasetHash,
+          datasetSource: useArchive ? 'LOCAL_1M_ARCHIVE' : 'REPORT_CANDLES',
+          strategyId: replayedReport.config.strategy,
+          strategyRevision: currentStrategyRevision,
+          strategyRevisionId: sealed.fingerprint.strategyRevisionId,
+          paramsHash: currentParamsHash,
+          enginePolicyVersion: ENGINE_POLICY_VERSION,
+          reportHash: replayedReportHash,
+        },
+        summary: replayedReport.summary,
+      },
+      diff: {
+        netPnlDeltaInr: replayedReport.summary.netPnlInr - original.summary.netPnlInr,
+        grossPnlDeltaInr: replayedReport.summary.grossPnlInr - original.summary.grossPnlInr,
+        totalFeesDeltaInr: replayedReport.summary.totalFeesInr - original.summary.totalFeesInr,
+        tradeCountDelta: replayedReport.summary.totalTrades - original.summary.totalTrades,
+        winRateDeltaPct: replayedReport.summary.winRatePct - original.summary.winRatePct,
+        maxDrawdownDeltaPct: replayedReport.summary.maxDrawdownPct - original.summary.maxDrawdownPct,
+      },
+    };
+  }
+  public async getBacktestChart(id: string, rawQuery: unknown = {}): Promise<BacktestChartSeriesPayload> {
+    const query = chartQuerySchema.parse(rawQuery);
+    let sourceKind: 'RETAINED_REPORT' | 'SAVED_BACKTEST';
+    let report: PracticalBacktestReport;
+    if (/^sb-[a-f0-9]{12}$/.test(id)) {
+      sourceKind = 'SAVED_BACKTEST';
+      report = (await this.savedBacktests.get(id)).report;
+    } else if (/^bt-[a-f0-9]{24}$/.test(id)) {
+      sourceKind = 'RETAINED_REPORT';
+      const inspection = await this.reports.inspect(id);
+      if (inspection.integrity === 'FAILED') throw new Error('EVIDENCE_INTEGRITY_FAILED');
+      const loaded = await this.reports.read(id) as PracticalBacktestReport;
+      if (!loaded || loaded.mode !== 'BACKTEST') throw new Error('REPORT_NOT_FOUND');
+      report = loaded;
+    } else {
+      throw new Error('INVALID_REPORT_ID');
+    }
+    return buildBacktestChartSeries({
+      sourceId: id,
+      sourceKind,
+      report,
+      ...(query.offset !== undefined ? { offset: query.offset } : {}),
+      ...(query.limit !== undefined ? { limit: query.limit } : {}),
+      ...(query.maxBars !== undefined ? { maxBars: query.maxBars } : {}),
+    });
+  }
   public async createPaper(input: unknown) {
     const epoch = this.admission();
     const { name, ...body } = backtestConfigSchema.extend({ name: z.string().trim().min(1).max(100).default('Virtual INR account'),
       coin: backtestConfigSchema.shape.coin.default('SOL'), capitalInr: z.number().finite().positive().max(1_000_000_000).default(125000),
       maxOrderNotionalInr: z.number().finite().positive().max(1_000_000_000).default(10000),
-      stopLossMode: backtestConfigSchema.shape.stopLossMode.default('PERCENT'), stopLossValue: z.number().finite().nonnegative().default(1) }).strict().parse(withFuturesStrategyDefaults(input));
+      stopLossMode: backtestConfigSchema.shape.stopLossMode.default('PERCENT'), stopLossValue: z.number().finite().nonnegative().default(1) }).strict().parse(resolveBacktestStrategyDefaults(input));
     const config = parseBacktestConfig(body); this.store.assertTracked(config.coin); this.validateStrategy(config);
     return this.store.mutate(state => {
       this.assertAdmission(epoch); const now = this.options.clock.nowMs();
@@ -316,8 +933,9 @@ export class WorkspaceEngine {
     if (!['csv', 'json'].includes(format)) throw new Error('INVALID_EXPORT_FORMAT');
     const state = this.store.snapshot();
     const session = state.paperSessions.find(s => s.id === id), research = state.researchRuns.find(r => r.id === id), strategy = state.savedStrategies.find(s => s.id === id);
+    const savedBt = /^sb-[a-f0-9]{12}$/.test(id) ? (await this.savedBacktests.get(id)).report : undefined;
     const report: unknown = id === 'workspace-audit' ? { workspace: state, reports: await this.reports.inventory(), persistence: await this.store.verifyPersistence() }
-      : session ?? research ?? strategy ?? await this.reports.read(id);
+      : session ?? research ?? strategy ?? savedBt ?? await this.reports.read(id);
     if (/^(?:bt|sh)-/.test(id) || id === 'latest-shadow') { if ((await this.reports.inspect(id)).integrity === 'FAILED') throw new Error('EVIDENCE_INTEGRITY_FAILED'); }
     const secrets = [this.options.apiKey ?? '', this.options.apiSecret ?? '', ...(this.options.redactValues ?? [])];
     const redacted = redactEvidence(report, secrets);
@@ -353,9 +971,52 @@ export class WorkspaceEngine {
   private validateStrategy(config: PracticalBacktestConfig): Readonly<Record<string, unknown>> { return new HistoricalStrategySession(researchPair(config.coin), config.strategy,
     Number(timeframeResolution[config.timeframe]), Math.floor(this.options.clock.nowMs() / 3_600_000) * 3_600_000, strategyParameters(config)).kernel.normalizedParameters; }
   private candidates(request: z.infer<typeof researchSchema>): Omit<PracticalBacktestConfig, 'coin'>[] {
-    const { coins: selected, fastPeriods, slowPeriods, ...base } = request;
-    const grid = ['ema-trend', 'multi-timeframe-trend'].includes(base.strategy) ? [...new Set(fastPeriods)].flatMap(fastPeriod => [...new Set(slowPeriods)].map(slowPeriod => ({ fastPeriod, slowPeriod }))) : [{}];
-    if (grid.length * selected.length > 64) throw new Error('MATRIX_CELL_LIMIT');
+    const { coins: selected, fastPeriods, slowPeriods, parameterGrid, ...base } = request;
+    const coinCount = [...new Set(selected)].length;
+    if (parameterGrid && Object.keys(parameterGrid).length > 0) {
+      const catalogEntry = assertTemplateOfflineEvaluatable(base.strategy);
+      const paramIndex = new Map(catalogEntry.parameters.map((p, idx) => [p.key, idx]));
+      const seenCanonical = new Set<string>();
+      const axes: { readonly key: string; readonly order: number; readonly values: readonly (string | number | boolean)[] }[] = [];
+
+      for (const [rawKey, rawValues] of Object.entries(parameterGrid)) {
+        const canonicalKey = catalogEntry.parameterAliases[rawKey] ?? rawKey;
+        const idx = paramIndex.get(canonicalKey);
+        if (idx === undefined || seenCanonical.has(canonicalKey)) {
+          throw new Error('INVALID_MATRIX_PARAMETER');
+        }
+        seenCanonical.add(canonicalKey);
+        const deduped: (string | number | boolean)[] = [];
+        const seenVals = new Set<string>();
+        for (const v of rawValues) {
+          const sig = `${typeof v}:${String(v)}`;
+          if (!seenVals.has(sig)) {
+            seenVals.add(sig);
+            deduped.push(v);
+          }
+        }
+        axes.push({ key: canonicalKey, order: idx, values: deduped });
+      }
+      axes.sort((a, b) => a.order - b.order);
+
+      let totalGrid = 1;
+      for (const axis of axes) {
+        totalGrid *= axis.values.length;
+        if (totalGrid * coinCount > 64) throw new Error('MATRIX_CELL_LIMIT');
+      }
+      if (totalGrid * coinCount > 64) throw new Error('MATRIX_CELL_LIMIT');
+
+      let combos: Record<string, unknown>[] = [{}];
+      for (const axis of axes) {
+        combos = combos.flatMap(prefix => axis.values.map(val => ({ ...prefix, [axis.key]: val })));
+      }
+      return combos.map(parameters => ({ ...base, parameters: { ...base.parameters, ...parameters } }));
+    }
+
+    const grid = ['ema-trend', 'multi-timeframe-trend'].includes(base.strategy)
+      ? [...new Set(fastPeriods)].flatMap(fastPeriod => [...new Set(slowPeriods)].map(slowPeriod => ({ fastPeriod, slowPeriod })))
+      : [{}];
+    if (grid.length * coinCount > 64) throw new Error('MATRIX_CELL_LIMIT');
     return grid.map(parameters => ({ ...base, parameters: { ...base.parameters, ...parameters } }));
   }
   private async researchResult<T extends Record<string, unknown>>(type: 'MATRIX' | 'VALIDATION', epoch: number, result: T) {
@@ -373,7 +1034,7 @@ export class WorkspaceEngine {
     } catch (error) {
       await this.store.mutate(state => { const job = state.jobs.find(j => j.id === id)!; job.status = 'FAILED'; job.completedAtMs = this.options.clock.nowMs();
         const safeCodes = new Set(['OPERATOR_STOPPED', 'INCOMPLETE_CANDLE_HISTORY', 'CONFLICTING_CANDLE', 'INVALID_CANDLE', 'FUTURE_HISTORY_REFUSED',
-          'INR_CONVERSION_REQUIRED', 'INVALID_VALIDATION_SPLIT', 'VALIDATION_FOLD_TOO_SMALL', 'MATRIX_CELL_LIMIT', 'INVALID_PROTECTIVE_DISTANCE', 'INVALID_STRATEGY_TIMEFRAMES']);
+          'INR_CONVERSION_REQUIRED', 'INVALID_VALIDATION_SPLIT', 'VALIDATION_FOLD_TOO_SMALL', 'MATRIX_CELL_LIMIT', 'INVALID_MATRIX_PARAMETER', 'INVALID_PROTECTIVE_DISTANCE', 'INVALID_STRATEGY_TIMEFRAMES']);
         job.error = error instanceof Error && safeCodes.has(error.message) ? error.message : 'WORKSPACE_JOB_FAILED'; alertWorkspace(state, this.options.clock.nowMs(), 'JOB_FAILED', job.error, id); auditWorkspace(state, this.options.clock.nowMs(), 'JOB_FAILED', id, { type, error: job.error }); }); throw error;
     }
   }

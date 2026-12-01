@@ -48,7 +48,28 @@ export type PaperSession = z.infer<typeof paperSessionSchema>;
 export const savedStrategySchema = z.object({ id: z.string(), name: z.string().min(1).max(100), strategy: backtestConfigSchema.shape.strategy,
   ...futuresConfigSchema.shape, maxOrderNotionalInr: backtestConfigSchema.shape.maxOrderNotionalInr,
   timeframe: backtestConfigSchema.shape.timeframe, parameters: z.record(z.unknown()), slMode: backtestConfigSchema.shape.stopLossMode,
-  slValue: z.number().finite().nonnegative(), tpMode: backtestConfigSchema.shape.takeProfitMode, tpValue: z.number().finite().nonnegative(), updatedAtMs: time }).strict();
+  slValue: z.number().finite().nonnegative(), tpMode: backtestConfigSchema.shape.takeProfitMode, tpValue: z.number().finite().nonnegative(), updatedAtMs: time,
+  revision: z.number().int().min(1).optional(), parentRevisionId: z.string().nullable().optional(), archived: z.boolean().optional(),
+  coinAssignment: z.union([z.literal('ALL'), backtestConfigSchema.shape.coin]).optional(), createdAtMs: time.optional(),
+  createdAt: z.string().max(40).optional(), updatedAt: z.string().max(40).optional() }).strict();
+export type SavedStrategyRecord = z.infer<typeof savedStrategySchema>;
+export type EffectiveSavedStrategyRecord = SavedStrategyRecord & {
+  revision: number; parentRevisionId: string | null; archived: boolean; coinAssignment: string;
+  createdAtMs: number; createdAt: string; updatedAt: string;
+};
+export function effectiveSavedStrategy(entry: SavedStrategyRecord): EffectiveSavedStrategyRecord {
+  const createdAtMs = entry.createdAtMs ?? entry.updatedAtMs;
+  return {
+    ...entry,
+    revision: entry.revision ?? 1,
+    parentRevisionId: entry.parentRevisionId ?? null,
+    archived: entry.archived ?? false,
+    coinAssignment: entry.coinAssignment ?? 'ALL',
+    createdAtMs,
+    createdAt: entry.createdAt ?? new Date(createdAtMs).toISOString(),
+    updatedAt: entry.updatedAt ?? new Date(entry.updatedAtMs).toISOString(),
+  };
+}
 export const trackedInstrumentSchema = z.object({ underlying: z.string().regex(/^[A-Z0-9]{1,24}$/), pair: z.string().regex(/^B-[A-Z0-9]{1,24}_USDT$/),
   lotSize: decimal, tickSize: decimal, maxLeverage: decimal.nullable() }).strict();
 export const syncJobStatusSchema = z.object({ jobId: z.string().nullable(), status: z.enum(['IDLE', 'RUNNING', 'COMPLETED', 'CANCELLED', 'FAILED']),
@@ -62,7 +83,7 @@ export const workspaceStateSchema = z.object({ version: z.literal(1), revision: 
   syncJobStatus: syncJobStatusSchema.optional(),
   trackedCoins: z.array(z.string().regex(/^[A-Z0-9]{1,24}$/)).min(1).max(500).optional(),
   trackedInstruments: z.array(trackedInstrumentSchema).max(500).optional(),
-  savedStrategies: z.array(savedStrategySchema).max(100), paperSessions: z.array(paperSessionSchema).max(20),
+  savedStrategies: z.array(savedStrategySchema).max(200), strategyRevisions: z.array(savedStrategySchema).max(2000).optional(), paperSessions: z.array(paperSessionSchema).max(20),
   operations: z.object({ admissionStopped: z.boolean(), generation: z.number().int().nonnegative(), reason: z.string().max(500), updatedAtMs: time }).strict(),
   settings: workspaceSettingsSchema,
   alerts: z.array(z.object({ id: z.string(), severity: z.enum(['INFO', 'WARNING', 'CRITICAL']), code: z.string(), message: z.string().max(500),
