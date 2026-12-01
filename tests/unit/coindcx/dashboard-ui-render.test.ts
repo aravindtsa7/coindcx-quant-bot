@@ -6,6 +6,8 @@ import { createRequire } from 'node:module';
 
 const ui = createRequire(path.resolve('package.json'))('./src/dashboard/public/ui-core.js');
 const app = fs.readFileSync(path.resolve('src/dashboard/public/app.js'), 'utf8');
+const researchChart = fs.readFileSync(path.resolve('src/dashboard/public/research-chart.js'), 'utf8');
+const strategyLab = fs.readFileSync(path.resolve('src/dashboard/public/strategy-lab.js'), 'utf8');
 const system = fs.readFileSync(path.resolve('src/dashboard/public/system.js'), 'utf8');
 const execution = fs.readFileSync(path.resolve('src/dashboard/public/execution.js'), 'utf8');
 
@@ -91,7 +93,9 @@ function fixture(populated: boolean, trackedCoins = ['BTC', 'ETH', 'SOL'], syncJ
     const value = mutation || (url === '/api/workspace' ? workspace : url === '/api/status' ? { readiness: { shadowReady: true, liveLocked: true, credentialsConfigured: false } }
       : url === '/api/evidence' ? { entries: reports.map(r => ({ id: r.runId, title: r.runId, kind: r.mode, source: '.local/reports', sha256: 'a'.repeat(64), integrity: 'VERIFIED', timestamp: new Date(now).toISOString() })), persistence: { status: 'VERIFIED' }, authorityChanges: 0 } : url.startsWith('/api/evidence/') ? { liveLocked: true, report } : url === '/api/reports' ? { reports } : url.startsWith('/api/reports/') ? report : url.startsWith('/api/data/datasets/') ? dataset
       : url.startsWith('/api/catalog/coins?') ? { coins: [{ underlying: 'XRP', pair: 'B-XRP_USDT', lotSize: '.1', tickSize: '.01', maxLeverage: '20', alreadyTracked: workspace.trackedCoins.includes('XRP') }], total: 1, limit: 6, offset: 0, hasMore: false }
-      : url.startsWith('/api/candles?') ? { pair: report.pair, candles, overlays: candles.map(c => ({ timeMs: c.timeMs, emaFast: c.close, emaSlow: c.open, atr: 2, rsi: 55 })) } : null);
+      : url.startsWith('/api/candles?') ? { pair: report.pair, candles, overlays: candles.map(c => ({ timeMs: c.timeMs, emaFast: c.close, emaSlow: c.open, atr: 2, rsi: 55 })) }
+      : url.startsWith('/api/backtests/') && url.endsWith('/chart') ? { sourceId: reportId, sourceKind: 'RETAINED_REPORT', pair: report.pair, timeframe: report.config.timeframe, strategy: report.config.strategy, candles, overlays: [], markers: [], tradeLines: [] }
+      : url.startsWith('/api/saved-backtests') ? { savedBacktests: [], total: 0 } : null);
     const syncValue = url === '/api/data/sync/status' ? workspace.syncJobStatus : url === '/api/data/inventory' ? workspace.dataLake : value;
     return { ok: syncValue !== null, status: syncValue ? 200 : 404, json: async () => structuredClone(syncValue) };
   });
@@ -99,6 +103,8 @@ function fixture(populated: boolean, trackedCoins = ['BTC', 'ETH', 'SOL'], syncJ
   const window = { WorkspaceUI: ui, addEventListener: (name: string, fn: () => void) => { windowListeners[name] = fn; } };
   class TestFormData { constructor(readonly form: { values: Record<string, string> }) {} entries() { return Object.entries(this.form.values)[Symbol.iterator](); } }
   const context = vm.createContext({ window, document, location, fetch, history: { replaceState: () => undefined }, URLSearchParams, Intl, Date, setTimeout, clearTimeout, FormData: TestFormData });
+  vm.runInContext(researchChart, context);
+  vm.runInContext(strategyLab, context);
   vm.runInContext(execution, context);
   vm.runInContext(system, context);
   vm.runInContext(app, context);
@@ -132,7 +138,9 @@ describe('Workspace screen rendering', () => {
     for (const text of ['Futures Margin &amp; Leverage', 'Trailing Stop-Loss', 'Perpetual Funding Model', '1.5', 'Modeled 8h Rate (bps)']) expect(markup).toContain(text);
     expect(markup).toContain(strategy === 'supertrend' ? 'Multiplier' : 'StdDev Band');
     f.submit('backtest-form', { ...values, coin: 'SOL', selection: preset.id, bars: '120', capitalInr: '5000', takerFeeBps: '5', spreadBps: '1', stopSlippageBps: '5' });
-    await vi.waitFor(() => expect(f.location.hash).toBe('results'));
+    await vi.waitFor(() => expect(f.fetch.mock.calls.some(([url]) => url === '/api/backtest/run')).toBe(true));
+    await vi.waitFor(() => expect(f.element('#view').innerHTML).toContain('Net P&amp;L'));
+    expect(f.location.hash).toBe('#backtest');
     const body = JSON.parse(f.fetch.mock.calls.find(([url]) => url === '/api/backtest/run')![1]!.body!);
     expect(body).toMatchObject({ strategy, leverage: 5, marginMode: 'ISOLATED', maintenanceMarginRateBps: 50, trailingStopPct: 1.5,
       trailingActivationPct: .5, fundingMode: 'MODELED_FIXED_BPS', fundingRateBpsPer8h: 1, maxOrderNotionalInr: 20000 });

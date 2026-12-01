@@ -34,14 +34,14 @@
   const field = (label, name, value = '', type = 'text', attrs = '') => `<label>${h(label)}<input name="${h(name)}" type="${type}" value="${h(value)}" ${attrs}></label>`;
   const select = (label, name, items, selected, attrs = '') => `<label>${h(label)}<select name="${h(name)}" ${attrs}>${options(items, selected)}</select></label>`;
   const coinOptions = [], timeOptions = ['1m', '3m', '5m', '15m', '30m', '45m', '1h', '2h', '4h'];
-  const kernelName = id => U.kernels.find(k => k.id === id)?.name || id;
+  const kernelName = id => S.workspace?.strategyCatalog?.find(k => k.id === id)?.displayName || U.kernels.find(k => k.id === id)?.name || id;
   const pairName = pair => String(pair || '').replace('B-', '').replace('_', ' / ');
   function coinLabel(coin) { return `<span class="coin"><span class="coin-mark ${coin.toLowerCase()}">${coin === 'BTC' ? '₿' : coin === 'ETH' ? 'Ξ' : '◎'}</span><span><strong>${h(coin)} / USDT</strong><small>INR collateral · Perpetual</small></span></span>`; }
   const latestCycle = () => S.workspace?.shadowReport?.cycles?.at(-1);
   const savedResearch = type => (S.workspace?.researchRuns || []).filter(r => r.type === type).at(-1)?.result;
   function errorText(error) { return error instanceof Error ? error.message : String(error); }
-  async function api(url, body) {
-    const response = await fetch(url, { method: body === undefined ? 'GET' : 'POST', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
+  async function api(url, body, method = body === undefined ? 'GET' : 'POST') {
+    const response = await fetch(url, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
     let result; try { result = await response.json(); } catch { throw new Error(`HTTP ${response.status}: the server did not return JSON.`); }
     if (!response.ok) {
       const reasons = { RUN_IN_PROGRESS: 'Another workspace job is running. Wait for it to finish and retry.', OPERATOR_STOPPED: 'The operator admission latch is stopped. Review Operations before running research.', PROVIDER_READ_FAILED: 'CoinDCX could not supply complete data. Check connection evidence and retry.' };
@@ -156,7 +156,7 @@
     const slMode = config.stopLossMode || config.slMode || 'NONE', tpMode = config.takeProfitMode || config.tpMode || 'NONE';
     return `<div class="form-grid ${short ? 'two' : 'four'}">${select('Stop-loss mode', 'stopLossMode', [['NONE', 'NONE · Off'], ['PERCENT', 'PERCENT · % price move'], ['INR', 'INR · ₹ gross loss'], ['ATR', 'ATR · Clamped distance']], slMode, 'data-protection="stopLossValue"')}${field('Stop-loss value', 'stopLossValue', config.stopLossValue ?? config.slValue ?? 0, 'number', `min="0.001" step="any" ${['PERCENT', 'INR'].includes(slMode) ? 'required' : 'disabled'}`)}${select('Take-profit mode', 'takeProfitMode', [['NONE', 'NONE · Off'], ['PERCENT', 'PERCENT · % price move'], ['INR', 'INR · ₹ gross profit'], ['ATR', 'ATR · Signal ATR'], ['RR_MULTIPLE', 'R:R · Multiple of original SL']], tpMode, 'data-protection="takeProfitValue"')}${field('Take-profit value', 'takeProfitValue', config.takeProfitValue ?? config.tpValue ?? 0, 'number', `min="0.001" step="any" ${['PERCENT', 'INR'].includes(tpMode) ? 'required' : 'disabled'}`)}</div>`;
   }
-  function parameterFields(strategy, params = {}) {
+  function coreParameterFields(strategy, params = {}) {
     const p = { ...U.kernels.find(k => k.id === strategy)?.defaults, ...params };
     if (U.futuresKernels.some(k => k.id === strategy)) {
       const labels = { swingLookback: 'Swing Lookback', maxPierceAtr: 'Max Pierce ATR', wickRatio: 'Wick / Range Ratio', rvolMin: 'Minimum RVOL20',
@@ -173,6 +173,9 @@
     if (strategy === 'rsi-momentum') return field('RSI period', 'period', p.period, 'number', 'min="2" max="200" required') + field('Long RSI threshold', 'longThreshold', p.longThreshold, 'number', 'min="1" max="99" step="any" required') + field('Short RSI threshold', 'shortThreshold', p.shortThreshold, 'number', 'min="1" max="99" step="any" required');
     if (strategy === 'atr-breakout') return field('ATR period', 'atrPeriod', p.atrPeriod, 'number', 'min="2" max="200" required') + field('Breakout multiplier', 'breakoutMultiplier', p.breakoutMultiplier, 'number', 'min="0.01" max="20" step="any" required');
     return field('Fast EMA period', 'fastPeriod', p.fastPeriod, 'number', 'min="2" max="200" required') + field('Slow EMA period', 'slowPeriod', p.slowPeriod, 'number', 'min="3" max="500" required') + `<div class="field">Price source<input value="CLOSE${strategy === 'multi-timeframe-trend' ? ' · 1× / 4× timeframes' : ''}" disabled></div>`;
+  }
+  function parameterFields(strategy, params = {}) {
+    return lab ? lab.renderSchemaParameters(strategy, params, false) : coreParameterFields(strategy, params);
   }
   function positionsTable(limit) {
     const positions = S.workspace?.paperPositions || [];
@@ -413,7 +416,9 @@
     const r = S.report;
     if (!r) return `${empty('No backtest selected', 'Run a historical replay or open a retained report.', link('New backtest', 'backtest', true))}${reportPickerPanel()}`;
     const s = r.summary, drawdown = S.chartTab === 'drawdown';
+    const chartSection = window.ResearchChart ? panel(`Candlestick Chart · ${pairName(r.pair)} (${r.config.timeframe})`, '<div id="research-chart-host"></div>', `Run ${r._savedBacktestId || r.runId} · Offline Interactive Canvas`, link('Open Research Lab →', 'backtest')) : '';
     return `<div class="badge-row">${badge(r.pair, 'blue')}${badge(kernelName(r.config.strategy))}${badge(`${r.config.timeframe} · ${r.candles.length} closed bars`)}${badge(s.fundingLabel || U.fundingLabel(r.config), 'amber')}</div>${futuresKpis(r)}<div class="kpis five">${kpi('Net P&L ₹', money(s.netPnlInr), 'Gross P&L − fees + funding', sign(s.netPnlInr))}${kpi('Profit factor', s.profitFactor === null ? 'N/D' : n(s.profitFactor), s.profitFactor === null ? 'No realized losses / undefined' : `${pct(s.winRatePct)} win rate`)}${kpi('Max drawdown', pct(s.maxDrawdownPct), 'Mark-to-market equity', 'amber-text')}${kpi('Closed trades', n(s.totalTrades, 0), 'Complete round trips')}${kpi('Promotion status', 'PAPER', 'No promotion · Live locked', 'blue-text', true)}</div>
+      ${chartSection}
       <div class="two-column"><div>${panel(drawdown ? 'Drawdown over time' : 'Modeled equity over time', lineChart(r.equityCurve, drawdown ? 'drawdownPct' : 'equityInr', drawdown ? 'Drawdown' : 'Equity INR'), `Data end ${date(r.completedAtIso)} · Hover / focus + arrows to inspect`, `<div class="chips"><button data-action="chart-tab" data-tab="equity" class="${drawdown ? '' : 'active'}">Equity</button><button data-action="chart-tab" data-tab="drawdown" class="${drawdown ? 'active' : ''}">Drawdown</button></div>`)}</div><div>${panel('Accounting decomposition', metrics([['Gross P&L', money(s.grossPnlInr)], ['Total fees incl. GST', money(s.totalFeesInr)], ['GST on Fees ₹', money(s.gstInr ?? 0)], ['Breakeven Exits', s.breakevenExitCount ?? 0], ['Ambiguous Candles', s.ambiguousCandleCount ?? 0], ['1m Protection', (s.protectionMode || r.protectionMode) === '1M' ? 'Active' : 'HTF'], ['Net P&L', money(s.netPnlInr)], ['Funding ₹', money(s.totalFundingInr ?? 0)], ['Funding model', s.fundingLabel || U.fundingLabel(r.config)], ['Leverage / margin', `${r.config.leverage ?? 1}x · ISOLATED`], ['Liquidations', s.liquidationCount ?? 'Not retained'], ['Avg Margin ROI %', pct(s.avgMarginRoiPct)], ['Skipped minimum notional', s.skippedMinNotionalCount ?? 'Not retained'], ['INR / USDT', n(r.conversion.inrPerUsdt, 4)], ['Conversion source', r.conversion.source.replaceAll('_', ' ')]]), 'Slippage / spread are embedded in modeled fill prices.')}</div></div>${panel('Recent trades', tradeTable(r.trades.slice(-6).reverse()), `${r.trades.length} chronological trades retained`, link('Full event ledger →', 'ledger'), true)}${panel('Replay evidence & assumptions', `<div class="toolbar">${exportLinks(r.runId)}${action('Inspect JSON', 'report-json')}</div><ul class="list">${(r.assumptions || []).map(a => `<li>${h(a)}</li>`).join('')}</ul><p class="small muted">SL ${h(protectionLabel(r.config.stopLossMode, r.config.stopLossValue))} · TP ${h(protectionLabel(r.config.takeProfitMode, r.config.takeProfitValue))}</p>`, r.runId)}`;
   }
   function ledgerRows() {
@@ -470,12 +475,27 @@
     api, errorText, evidence, notice, toast, refreshAfterMutation, perform, render, fetchMarket, backtestPayload, formValues, futuresFields });
   const system = window.WorkspaceSystem({ S, U, $, h, n, money, date, badge, panel, table, kpi, metrics, empty, link, field, select, options,
     api, errorText, perform, evidence, notice, toast, refresh, refreshAfterMutation, render, connectionError, formValues });
-  const views = { unlock: renderUnlock, overview: renderOverview, markets: renderMarkets, instrument: renderInstrument, data: renderData, quality: renderQuality, backfill: renderBackfill, strategies: renderStrategies, builder: renderBuilder, matrix: renderMatrix, backtest: renderBacktest, results: renderResults, ledger: renderLedger, validation: renderValidation, rankings: renderRankings, ...execution.views, ...system.views };
+  const lab = window.WorkspaceStrategyLab ? window.WorkspaceStrategyLab({
+    S, U, $, h, n, money, pct, date, sign, badge, panel, table, kpi, metrics, empty, link, select, field,
+    options, kernelName, pairName, protectionLabel, protectionFields, coreParameterFields, marginPreview, backtestWindowFields, engineFields,
+    futuresFields, api, errorText, evidence, notice, toast, refreshAfterMutation, perform, render, formValues,
+    selectedKernel, backtestPayload, exportLinks, tradeTable, lineChart, reportPickerPanel, renderMatrixResult, coinOptions, timeOptions,
+  }) : null;
+  const views = {
+    unlock: renderUnlock, overview: renderOverview, markets: renderMarkets, instrument: renderInstrument,
+    data: renderData, quality: renderQuality, backfill: renderBackfill,
+    strategies: () => (lab ? lab.renderStrategies() : renderStrategies()),
+    builder: () => (lab ? lab.renderBuilder() : renderBuilder()),
+    matrix: () => (lab ? lab.renderMatrix() : renderMatrix()),
+    backtest: () => (lab ? lab.renderBacktest() : renderBacktest()),
+    results: renderResults, ledger: renderLedger, validation: renderValidation, rankings: renderRankings, ...execution.views, ...system.views,
+  };
   function render() {
     shell(); plots = new Map(); plotSequence = 0;
     $('#view').setAttribute('aria-busy', String(!S.workspace));
     $('#view').innerHTML = (S.workspace || system.views[S.route]) ? views[S.route]() : empty('Workspace unavailable', 'Check that the local dashboard server is running, then use Refresh.');
     connectCharts(); updateDisabled();
+    if (lab && ['backtest', 'results'].includes(S.route) && lab.L.chartPayload) lab.mountChartIfReady();
   }
   function updateDisabled() {
     document.querySelectorAll('#view button[type="submit"], #history-form button[type="submit"]').forEach(b => { const local = ['settings-form', 'export-form'].includes(b.closest('form')?.id); b.disabled = !S.connected || (!local && (S.busy || Boolean(S.workspace?.busy) || Boolean(S.workspace?.operations.admissionStopped))) || (local && b.closest('form')?.id === 'settings-form' && S.busy); });
@@ -504,6 +524,12 @@
     else if (['results', 'ledger'].includes(S.route) && !S.report) {
       const latest = S.reports.find(r => r.mode === 'BACKTEST'); if (latest) S.report = await api(`/api/reports/${encodeURIComponent(latest.runId)}`);
     }
+    if (['backtest', 'results'].includes(S.route) && lab) {
+      if (S.route === 'backtest' && !S.workspace?.savedBacktests && !lab.L.savedEntriesCache) {
+        await lab.loadSavedBacktestsList().catch(() => undefined);
+      }
+      await lab.hydrateChart(version, () => routeVersion);
+    }
     if (version === routeVersion) render();
   }
   async function route() {
@@ -524,6 +550,7 @@
   function formValues(form) { return Object.fromEntries(new FormData(form).entries()); }
   function selectedKernel(values) { return S.workspace.savedStrategies.find(p => p.id === values.selection)?.strategy || values.selection || values.strategy || 'ema-trend'; }
   function backtestPayload(form) {
+    if (lab) return lab.buildBacktestPayload(form);
     const v = formValues(form), strategy = selectedKernel(v);
     const payload = { coin: v.coin || S.coin, strategy, timeframe: v.timeframe, bars: Number(v.bars), capitalInr: Number(v.capitalInr),
       maxOrderNotionalInr: Number(v.maxOrderNotionalInr), parameters: U.parameters(strategy, v.timeframe, v),
@@ -541,6 +568,7 @@
     return payload;
   }
   function researchPayload(form) {
+    if (lab) return lab.buildResearchPayload(form);
     const values = formValues(form), { coin, ...payload } = backtestPayload(form);
     function grid(text) { const parts = String(text).split(',').map(s => s.trim()); if (parts.some(s => !/^\d+$/.test(s) || Number(s) < 2)) throw new Error('Parameter grids require comma-separated positive integer periods (minimum 2).'); return [...new Set(parts.map(Number))]; }
     const coins = values.universe === 'ALL' ? coinOptions : [values.universe];
@@ -565,7 +593,12 @@
     if (!preset) for (const [key, value] of Object.entries(U.strategyDefaults(strategy))) {
       const input = form.elements.namedItem(key); if (input) input.value = String(value);
     }
-    form.querySelector('[data-parameters]').innerHTML = parameterFields(strategy, preset?.parameters || {});
+    if (lab) {
+      const grouped = form?.id === 'builder-form' || form?.id === 'backtest-form';
+      form.querySelector('[data-parameters]').innerHTML = lab.renderSchemaParameters(strategy, preset?.parameters || {}, grouped);
+    } else {
+      form.querySelector('[data-parameters]').innerHTML = parameterFields(strategy, preset?.parameters || {});
+    }
     const hasGrid = ['ema-trend', 'multi-timeframe-trend'].includes(strategy);
     form.querySelectorAll('[data-grid-input]').forEach(input => { input.disabled = !hasGrid; });
     form.querySelectorAll('[data-protection]').forEach(updateProtection);
@@ -580,7 +613,7 @@
   }
   async function refreshAfterMutation() { try { await refresh(); } catch (error) { connectionError(error); } }
   document.addEventListener('submit', event => {
-    if (system.submit(event) || execution.submit(event)) return;
+    if (system.submit(event) || execution.submit(event) || (lab && lab.handleSubmit(event))) return;
     const form = event.target; if (!form.id.endsWith('-form')) return; event.preventDefault();
     void perform(event.submitter, 'Running workspace job', async () => {
       const v = formValues(form);
@@ -599,14 +632,28 @@
         await startSyncJob(payload);
       } else if (form.id === 'builder-form') {
         const strategy = v.strategy;
-        const result = await api('/api/strategies', { name: v.name.trim(), strategy, timeframe: v.timeframe, parameters: U.parameters(strategy, v.timeframe, v),
+        const params = U.parametersForStrategy ? U.parametersForStrategy(strategy, v.timeframe, v, S.workspace) : U.parameters(strategy, v.timeframe, v);
+        const existingId = S.builder?.id && S.workspace?.savedStrategies?.some(p => p.id === S.builder.id) ? S.builder.id : null;
+        const body = { name: v.name.trim(), strategy, timeframe: v.timeframe, parameters: params,
           ...U.futuresConfig({ ...U.strategyDefaults(v.strategy), ...v }), maxOrderNotionalInr: Number(v.maxOrderNotionalInr ?? U.preferences(S.workspace).defaultMaxOrderNotionalInr),
-          slMode: v.stopLossMode, slValue: ['PERCENT', 'INR'].includes(v.stopLossMode) ? Number(v.stopLossValue) : 0, tpMode: v.takeProfitMode, tpValue: ['PERCENT', 'INR'].includes(v.takeProfitMode) ? Number(v.takeProfitValue) : 0 });
+          slMode: v.stopLossMode, slValue: ['PERCENT', 'INR'].includes(v.stopLossMode) ? Number(v.stopLossValue) : 0, tpMode: v.takeProfitMode, tpValue: ['PERCENT', 'INR'].includes(v.takeProfitMode) ? Number(v.takeProfitValue) : 0 };
+        if (v.coinAssignment) body.coinAssignment = v.coinAssignment;
+        const result = existingId
+          ? await api(`/api/strategies/${encodeURIComponent(existingId)}`, body, 'PUT')
+          : await api('/api/strategies', body);
         S.builder = result; await refreshAfterMutation(); location.hash = 'strategies'; toast(`Saved strategy: ${result.name}`);
       } else if (form.id === 'backtest-form') {
         const payload = backtestPayload(form); S.backtestDraft = { ...payload, selection: v.selection };
         S.report = await api('/api/backtest/run', payload); S.chartTab = 'equity'; S.ledgerQuery = '';
-        await refreshAfterMutation(); location.hash = 'results'; toast(`Historical replay saved. ${U.fundingLabel(S.report.config)} · PAPER · no promotion.`);
+        if (lab) lab.onBacktestComplete(S.report);
+        await refreshAfterMutation();
+        if (S.route === 'backtest' && lab) {
+          render();
+          await lab.hydrateChart(routeVersion, () => routeVersion);
+        } else {
+          location.hash = 'results';
+        }
+        toast(`Historical replay saved. ${U.fundingLabel(S.report.config)} · PAPER · no promotion.`);
       } else if (form.id === 'matrix-form') {
         S.matrix = await api('/api/matrix/run', researchPayload(form)); await refreshAfterMutation();
         if ($('#matrix-result')) { $('#matrix-result').innerHTML = renderMatrixResult(); $('#matrix-result').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
@@ -627,6 +674,13 @@
     const executionButton = event.target.closest('[data-exec]');
     if (executionButton?.dataset.exec === 'stop') { system.openStop($(`#${executionButton.dataset.id}-reason`)?.value.trim() || ''); return; }
     if (executionButton) { execution.click(executionButton); return; }
+    const labButton = event.target.closest('[data-lab]');
+    if (lab && labButton) {
+      const syncActions = new Set(['toggle-advanced', 'tab', 'open-strategy-modal', 'apply-modal-to-backtest', 'load-catalog-backtest', 'close-revisions', 'edit-saved', 'cancel-edit-saved', 'clear-compare', 'rerun-backtest']);
+      if (syncActions.has(labButton.dataset.lab)) { void lab.handleClick(labButton); return; }
+      void perform(labButton, 'Loading saved workspace item', async () => { await lab.handleClick(labButton); });
+      return;
+    }
     const el = event.target.closest('[data-action]');
     if (!el) { if (event.target.closest('.screen-index-link') && $('#screen-index').open) $('#screen-index').close(); return; }
     const name = el.dataset.action;
@@ -686,7 +740,7 @@
   document.addEventListener('change', event => {
     const el = event.target;
     if (el.form && ['leverage', 'maintenanceMarginRateBps', 'maxOrderNotionalInr', 'fundingMode'].includes(el.name)) updateFuturesPreview(el.form);
-    if (system.change(el) || execution.change(el)) return;
+    if (system.change(el) || execution.change(el) || (lab && lab.handleChange(el))) return;
     if (el.matches('[data-builder-coin]')) S.coin = el.value;
     else if (el.matches('[data-lookback]') || el.matches('[data-days]')) syncBacktestWindow(el.form, el.matches('[data-days]'));
     else if (el.name === 'historyMode') {
@@ -707,7 +761,7 @@
   document.addEventListener('input', event => {
     const el = event.target;
     if (el.form && ['leverage', 'maintenanceMarginRateBps', 'maxOrderNotionalInr'].includes(el.name)) updateFuturesPreview(el.form);
-    if (system.input(el) || execution.input(el)) return;
+    if (system.input(el) || execution.input(el) || (lab && lab.handleInput(el))) return;
     if (el.id === 'catalog-query') {
       clearTimeout(catalogTimer); catalogTimer = setTimeout(() => { void loadCatalog(el.value, 0).catch(e => { $('#catalog-results').textContent = errorText(e); }); }, 500);
     } else if (el.id === 'index-search') renderIndex(el.value);

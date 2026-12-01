@@ -228,6 +228,107 @@
     const p = preferences(workspace); return { stopLossMode: p.defaultSlPct > 0 ? 'PERCENT' : 'NONE', stopLossValue: p.defaultSlPct,
       takeProfitMode: p.defaultTpPct > 0 ? 'PERCENT' : 'NONE', takeProfitValue: p.defaultTpPct };
   }
+  const advancedDefaults = {
+    feeMode: '',
+    maxDailyLossPct: 0,
+    warmupLookbackBars: '',
+    signalExitTiming: 'BAR_CLOSE',
+    slBeforeLiquidation: false,
+    walkForwardWindows: '',
+  };
+  function advancedConfig(values = {}) {
+    const out = {
+      signalExitTiming: values.signalExitTiming === 'NEXT_OPEN' ? 'NEXT_OPEN' : 'BAR_CLOSE',
+      slBeforeLiquidation: [true, 'true', 'on', '1'].includes(values.slBeforeLiquidation),
+      maxDailyLossPct: values.maxDailyLossPct !== undefined && values.maxDailyLossPct !== '' && Number.isFinite(Number(values.maxDailyLossPct)) && Number(values.maxDailyLossPct) >= 0
+        ? Number(values.maxDailyLossPct) : 0,
+    };
+    if (values.feeMode && ['taker', 'taker_maker_tp', 'maker', 'maker_maker'].includes(String(values.feeMode))) {
+      out.feeMode = String(values.feeMode);
+    }
+    if (values.warmupLookbackBars !== undefined && values.warmupLookbackBars !== '' && Number.isInteger(Number(values.warmupLookbackBars)) && Number(values.warmupLookbackBars) >= 0) {
+      out.warmupLookbackBars = Number(values.warmupLookbackBars);
+    }
+    if (values.walkForwardWindows !== undefined && values.walkForwardWindows !== '' && Number.isInteger(Number(values.walkForwardWindows)) && Number(values.walkForwardWindows) >= 2 && Number(values.walkForwardWindows) <= 12) {
+      out.walkForwardWindows = Number(values.walkForwardWindows);
+    }
+    return out;
+  }
+  function catalogEntries(workspace) {
+    if (Array.isArray(workspace?.strategyCatalog) && workspace.strategyCatalog.length > 0) {
+      return workspace.strategyCatalog;
+    }
+    return kernels.map(k => ({
+      id: k.id,
+      familyId: k.id,
+      version: '1.0.0',
+      displayName: k.name,
+      category: k.tag ? k.tag.toUpperCase().replace(/[^A-Z0-9]+/g, '_') : 'TREND',
+      origin: futuresKernels.some(fk => fk.id === k.id) ? 'COINDCX_FUTURES_EVENT' : 'COINDCX_RESEARCH',
+      description: k.description,
+      entryRuleSummary: k.description,
+      defaults: { ...k.defaults },
+      parameters: Object.entries(k.defaults || {}).map(([key, defaultValue]) => ({
+        key,
+        label: key,
+        type: typeof defaultValue === 'boolean' ? 'boolean' : typeof defaultValue === 'string' && !/^\d+(\.\d+)?$/.test(defaultValue) ? 'string' : 'number',
+        defaultValue,
+        scope: 'SIGNAL',
+        description: '',
+      })),
+      parameterGroups: {
+        SIGNAL: Object.entries(k.defaults || {}).map(([key, defaultValue]) => ({
+          key,
+          label: key,
+          type: typeof defaultValue === 'boolean' ? 'boolean' : 'number',
+          defaultValue,
+          scope: 'SIGNAL',
+          description: '',
+        })),
+        MACRO_COST: [],
+        SESSION: [],
+      },
+      supportedTimeframes: [1, 3, 5, 15, 30, 45, 60, 120, 240],
+      defaultTimeframe: '15m',
+    }));
+  }
+  function catalogById(workspace, id) {
+    return catalogEntries(workspace).find(e => e.id === id) || null;
+  }
+  function parametersForStrategy(strategyId, timeframe, values = {}, workspace = null) {
+    if (kernels.some(k => k.id === strategyId)) {
+      return parameters(strategyId, timeframe, values);
+    }
+    const entry = catalogById(workspace, strategyId);
+    if (!entry) return parameters(strategyId, timeframe, values);
+    const params = {};
+    for (const fieldDef of (entry.parameters || [])) {
+      const raw = values[fieldDef.key];
+      if (raw === undefined || raw === '') {
+        if (fieldDef.defaultValue !== undefined) params[fieldDef.key] = fieldDef.defaultValue;
+        continue;
+      }
+      if (fieldDef.type === 'integer') params[fieldDef.key] = Math.trunc(Number(raw));
+      else if (fieldDef.type === 'number') params[fieldDef.key] = Number(raw);
+      else if (fieldDef.type === 'boolean') params[fieldDef.key] = [true, 'true', 'on', '1'].includes(raw);
+      else params[fieldDef.key] = String(raw);
+    }
+    return params;
+  }
+  const phase8I18nKeys = [
+    'Research Lab', 'Setup', 'Strategy', 'Search strategies', 'All categories', 'Advanced Settings',
+    'Open Strategy Lab', 'Stale preview', 'Re-run with current inputs', 'Run historical backtest',
+    'Name & Save Backtest', 'Save Result', 'Overview', 'Trades', 'Equity / DD', 'Blocked & Diagnostics',
+    'Walk-Forward', 'Fees & Funding', 'Audit / Evidence', 'Saved Results', 'Candlestick Chart',
+    'Zoom In', 'Zoom Out', 'Reset View', 'Expand', 'Exit Expand', 'Trade Lines',
+    'Max Daily Loss % · Backtest MTM Daily Breaker', 'Warmup Lookback Bars', 'Fee Mode',
+    'Signal Exit Timing', 'SL Before Liquidation', 'Walk-Forward Windows',
+    'Historical 8h Funding Feed', 'Mark-Price 1m Triggers', 'Unsupported Provider Capability',
+    'Exact Replay', 'Compare Selected', 'Restore Config', 'Duplicate', 'Rename', 'Archive', 'Unarchive',
+    'Restore Defaults', 'Load into Backtest', 'Revision History', 'Coin Assignment',
+    'Deploy to Paper (Phase 9)', 'TREND', 'MEAN_REVERSION', 'BREAKOUT', 'LIQUIDITY_STRUCTURE',
+    'VOLUME_FLOW', 'SCALPING', 'HIGH_BETA_ALT', 'EXACT_MATCH', 'DRIFT_DETECTED',
+  ];
   const tamilTitles = ['மீண்டும் வருக', 'மேலோட்டம்', 'சந்தைகள்', 'சந்தைப் பணியிடம்', 'தரவுக் களஞ்சியம்', 'தரவுத் தரம்', 'ஒத்திசைவு மற்றும் வரலாற்றுத் தரவு',
     'உத்தி நூலகம்', 'உத்தி வடிவமைப்பு', 'ஆராய்ச்சி அணி', 'புதிய வரலாற்றுச் சோதனை', 'சோதனை முடிவுகள்', 'வர்த்தகம் மற்றும் நிகழ்வுப் பதிவேடு', 'ஆராய்ச்சி சரிபார்ப்பு', 'உத்தி தரவரிசைகள்',
     'மெய்நிகர் கணக்குகள்', 'மெய்நிகர் பணியிடம்', 'மெய்நிகர் இயக்கம்', 'ஆர்டர்கள்', 'ஆர்டர் விவரங்கள்', 'நிலைகள்', 'இடர் மற்றும் வரம்புகள்', 'ஒத்திசைவு மற்றும் தயார் நிலை',
@@ -235,9 +336,67 @@
     'இணைப்புகள்', 'அமைப்புகள்', 'நேரடி இயக்கத் தயார்நிலை', 'நாணயச் சேர்ப்பு', 'மூலதன ஒதுக்கீடு', 'கணக்கியல் மற்றும் செலவுகள்', 'செய்தி மற்றும் நிகழ்வு இடர்', 'அறிக்கைகள் மற்றும் ஏற்றுமதி', 'நிலை விவரங்கள்', 'முதல் இயக்க வழிகாட்டி', 'இணைப்பு துண்டிப்பு', 'அவசர நிறுத்த உறுதிப்படுத்தல்'];
   const tamil = { WORKSPACE: 'பணியிடம்', RESEARCH: 'ஆராய்ச்சி', EXECUTION: 'செயலாக்கம்', CONTROL: 'கட்டுப்பாடு', SYSTEM: 'அமைப்பு',
     Access: 'அணுகல்', Workspace: 'பணியிடம்', Research: 'ஆராய்ச்சி', Execution: 'செயலாக்கம்', Control: 'கட்டுப்பாடு', System: 'அமைப்பு',
-    'Open screen index': 'அனைத்துத் திரைகளும்', 'Refresh': 'புதுப்பி', 'Personal workspace': 'தனிப்பட்ட பணியிடம்' };
+    'Open screen index': 'அனைத்துத் திரைகளும்', 'Refresh': 'புதுப்பி', 'Personal workspace': 'தனிப்பட்ட பணியிடம்',
+    'Research Lab': 'ஆராய்ச்சி ஆய்வகம்',
+    'Setup': 'அமைப்பு',
+    'Strategy': 'உத்தி',
+    'Search strategies': 'உத்திகளைத் தேடு',
+    'All categories': 'அனைத்து வகைகளும்',
+    'Advanced Settings': 'மேம்பட்ட அமைப்புகள்',
+    'Open Strategy Lab': 'உத்தி ஆய்வகத்தைத் திற',
+    'Stale preview': 'முன்னோட்டம் காலாவதியானது',
+    'Re-run with current inputs': 'தற்போதைய உள்ளீடுகளுடன் மீண்டும் இயக்கு',
+    'Run historical backtest': 'வரலாற்றுச் சோதனையை இயக்கு',
+    'Name & Save Backtest': 'பெயரிட்டு சோதனையைச் சேமி',
+    'Save Result': 'முடிவைச் சேமி',
+    'Overview': 'மேலோட்டம்',
+    'Trades': 'வர்த்தகங்கள்',
+    'Equity / DD': 'பங்கு / வீழ்ச்சி',
+    'Blocked & Diagnostics': 'தடுக்கப்பட்டவை மற்றும் கண்டறிதல்',
+    'Walk-Forward': 'நடை-முன்னோக்கு',
+    'Fees & Funding': 'கட்டணம் மற்றும் நிதி',
+    'Audit / Evidence': 'தணிக்கை மற்றும் ஆதாரம்',
+    'Saved Results': 'சேமித்த முடிவுகள்',
+    'Candlestick Chart': 'மெழுகுவர்த்தி வரைபடம்',
+    'Zoom In': 'பெரிதாக்கு',
+    'Zoom Out': 'சிறிதாக்கு',
+    'Reset View': 'பார்வையை மீட்டமை',
+    'Expand': 'விரிவாக்கு',
+    'Exit Expand': 'விரிவாக்கத்தை மூடு',
+    'Trade Lines': 'வர்த்தகக் கோடுகள்',
+    'Max Daily Loss % · Backtest MTM Daily Breaker': 'அதிகபட்ச தினசரி இழப்பு % · சோதனை MTM தினசரி நிறுத்தி',
+    'Warmup Lookback Bars': 'ஆயத்த பின்னோக்கு பட்டைகள்',
+    'Fee Mode': 'கட்டண முறை',
+    'Signal Exit Timing': 'சமிக்ஞை வெளியேறும் நேரம்',
+    'SL Before Liquidation': 'தீர்வுக்கு முன் SL',
+    'Walk-Forward Windows': 'நடை-முன்னோக்கு சாளரங்கள்',
+    'Historical 8h Funding Feed': 'வரலாற்று 8மணி நிதி ஊட்டம்',
+    'Mark-Price 1m Triggers': 'மார்க்-விலை 1நிமிட தூண்டிகள்',
+    'Unsupported Provider Capability': 'ஆதரிக்கப்படாத வழங்குநர் திறன்',
+    'Exact Replay': 'துல்லிய மறுஇயக்கம்',
+    'Compare Selected': 'தேர்ந்தெடுத்தவற்றை ஒப்பிடு',
+    'Restore Config': 'அமைப்பை மீட்டமை',
+    'Duplicate': 'நகலெடு',
+    'Rename': 'பெயர் மாற்று',
+    'Archive': 'காப்பகப்படுத்து',
+    'Unarchive': 'காப்பகத்திலிருந்து எடு',
+    'Restore Defaults': 'இயல்புநிலைகளை மீட்டமை',
+    'Load into Backtest': 'சோதனையில் ஏற்று',
+    'Revision History': 'திருத்த வரலாறு',
+    'Coin Assignment': 'நாணய ஒதுக்கீடு',
+    'Deploy to Paper (Phase 9)': 'மெய்நிகருக்கு அனுப்பு (கட்டம் 9)',
+    'TREND': 'போக்கு',
+    'MEAN_REVERSION': 'சராசரி மீள்வு',
+    'BREAKOUT': 'உடைப்பு',
+    'LIQUIDITY_STRUCTURE': 'நீர்மை அமைப்பு',
+    'VOLUME_FLOW': 'அளவு ஓட்டம்',
+    'SCALPING': 'குறுகிய வர்த்தகம்',
+    'HIGH_BETA_ALT': 'அதிக பீட்டா ஆல்ட்',
+    'EXACT_MATCH': 'துல்லியப் பொருத்தம்',
+    'DRIFT_DETECTED': 'மாற்றம் கண்டறியப்பட்டது',
+  };
   function screenTitle(id, language) { const screen = screens.find(s => s.id === id); return language === 'ta' ? tamilTitles[(screen?.number || 2) - 1] : screen?.title || id; }
   function translate(text, language) { return language === 'ta' ? tamil[text] || text : text; }
-  return { trackedCoins: workspace => workspace?.trackedCoins || ['BTC', 'ETH', 'SOL'], screens, nav, families, family, parent, kernels, parameters, resolution, coverage, paperSummary, paperCurve, tradeMatches, closedDayChange,
-    futuresKernels, strategyDefaults, starterPresets, futuresDefaults, futuresConfig, futuresPreview, fundingLabel, positionExposure, sessionAccounting, sessionCurve, allOrders, orderTimeline, filterAlerts, preferences, protectionDefaults, screenTitle, translate };
+  return { trackedCoins: workspace => workspace?.trackedCoins || ['BTC', 'ETH', 'SOL'], screens, nav, families, family, parent, kernels, parameters, parametersForStrategy, catalogEntries, catalogById, resolution, coverage, paperSummary, paperCurve, tradeMatches, closedDayChange,
+    futuresKernels, strategyDefaults, starterPresets, futuresDefaults, futuresConfig, futuresPreview, advancedDefaults, advancedConfig, phase8I18nKeys, fundingLabel, positionExposure, sessionAccounting, sessionCurve, allOrders, orderTimeline, filterAlerts, preferences, protectionDefaults, screenTitle, translate };
 });

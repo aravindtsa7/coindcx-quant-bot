@@ -23,3 +23,35 @@ details{border:1px solid var(--line);border-radius:5px;margin:10px 0;overflow:hi
 .sync-progress{background:#102a26;border:1px solid #2b6456;border-radius:8px;padding:17px 20px;margin-bottom:18px}.sync-progress-heading,.sync-progress-foot{display:flex;justify-content:space-between;align-items:center;gap:14px}.sync-progress-heading strong{font-size:12px;font-weight:600;line-height:1.7;overflow-wrap:anywhere}.sync-progress progress{height:9px;display:block;margin:13px 0}.sync-progress-foot{font-size:11px;color:var(--muted)}.sync-progress-foot button{flex:none;border-color:#3d7b6a;color:var(--teal)}.sync-progress.failed{background:#2d202a;border-color:#643b49}#history-dialog .sync-progress{margin:20px 0 0}@media(max-width:700px){.sync-progress{padding:14px}.sync-progress-heading{align-items:flex-start}.sync-progress-foot{flex-wrap:wrap}}
 
 .futures-preview{display:flex;flex-wrap:wrap;gap:12px 24px;padding:13px 15px;margin-top:14px;border:1px solid #2b6456;background:#102a26;border-radius:6px;font-size:11px}.futures-preview strong{color:var(--teal);margin-left:6px}.futures-preview small{flex-basis:100%;color:var(--muted)}.futures-section h3{color:var(--teal)}
+
+/* Phase 8: 2-Column Research Lab, Collapsible Drawer, Zero-CDN Canvas Chart & Saved Results */
+.research-lab{display:grid;grid-template-columns:minmax(330px,430px) minmax(0,1fr);gap:18px;align-items:start}
+.lab-rail,.lab-main{min-width:0}
+.drawer-toggle{width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:#101a26;border:1px solid #2b3d52;border-radius:6px;padding:10px 13px;text-align:left;color:var(--ink)}
+.drawer-toggle small{color:var(--muted);font-weight:400;white-space:normal}
+.advanced-drawer{margin-top:12px;padding:14px;background:#0e1722;border:1px solid var(--line);border-radius:6px}
+.stale-banner{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;border-color:#8a652e;background:#2f2414;color:#ffd28d}
+.lab-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 12px;border-bottom:1px solid var(--line);padding-bottom:10px}
+.lab-tab{background:#121d2a;border-color:#263649;color:var(--muted);padding:7px 12px;font-size:11px}
+.lab-tab.active{background:#163c33;border-color:#316758;color:var(--teal)}
+.param-group{margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)}
+.param-group:first-child{margin-top:0;padding-top:0;border-top:0}
+.capability-disabled .capability-field{opacity:.88;background:#0c141d;border:1px dashed #4a3d2a;border-radius:6px;padding:10px}
+.capability-disabled select:disabled{color:#b0976f;cursor:not-allowed}
+.replay-box{margin-top:8px;padding:8px 10px;background:#0c151f;border:1px solid var(--line);border-radius:5px}
+.saved-edit-form{margin-top:10px;padding:10px;background:#0f1926;border:1px solid #2c4058;border-radius:6px}
+.rc-shell{background:#0c141f;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.rc-shell.rc-fullscreen{position:fixed;inset:12px;z-index:85;display:flex;flex-direction:column;box-shadow:0 24px 90px #000c}
+.rc-shell.rc-fullscreen .rc-stage,.rc-shell.rc-fullscreen .rc-canvas{flex:1;min-height:0}
+.rc-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line);background:#101a27}
+.rc-meta,.rc-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.rc-actions button{padding:5px 9px;font-size:11px}
+.rc-actions button.active,.rc-pill.active{background:#163c33;border-color:#316758;color:var(--teal)}
+.rc-legend{display:flex;gap:8px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--line);background:#0f1823}
+.rc-pill{padding:3px 8px;font-size:10px;border-radius:12px;background:#162231;border:1px solid #2a3a4e;color:#9eb0c6}
+.rc-pill i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px}
+.rc-stage{position:relative;width:100%}
+.rc-canvas{display:block;width:100%;height:auto;cursor:crosshair;touch-action:none}
+.rc-tooltip{position:absolute;left:14px;top:10px;background:#0a111aeb;border:1px solid #35465d;border-radius:5px;padding:7px 10px;font-size:11px;line-height:1.5;pointer-events:none;z-index:4;max-width:90%}
+.rc-caption{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 14px;border-top:1px solid var(--line);font-size:10px;color:var(--muted);background:#0f1823}
+@media(max-width:1100px){.research-lab{grid-template-columns:1fr}}
