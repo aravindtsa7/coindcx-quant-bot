@@ -21,7 +21,7 @@ const event = z.object({ type: z.enum(['DECISION_RECORDED', 'ENTRY_FILL', 'SL_TP
   details: z.record(z.union([z.string(), z.number().finite(), z.null()])) }).strict();
 const trade = z.object({ tradeId: z.string(), side: z.enum(['LONG', 'SHORT']), entryTimeIso: z.string(), entryPrice: z.number().positive(),
   exitTimeIso: z.string(), exitPrice: z.number().positive(), quantity: z.number().positive(), grossPnlInr: z.number().finite(),
-  feeInr: z.number().nonnegative(), gstInr: z.number().finite().nonnegative().optional(), netPnlInr: z.number().finite(), exitReason: z.enum(['SIGNAL_FLAT', 'SIGNAL_REVERSAL', 'SIGNAL_EXIT', 'TARGET_CHANGE', 'STOP_LOSS', 'TRAILING_STOP', 'TAKE_PROFIT', 'LIQUIDATION', 'BREAKEVEN', 'END_OF_DATA']),
+  feeInr: z.number().nonnegative(), gstInr: z.number().finite().nonnegative().optional(), netPnlInr: z.number().finite(), exitReason: z.enum(['SIGNAL_FLAT', 'SIGNAL_REVERSAL', 'SIGNAL_EXIT', 'TARGET_CHANGE', 'XSIG', 'DAILY', 'STOP_LOSS', 'TRAILING_STOP', 'TAKE_PROFIT', 'LIQUIDATION', 'BREAKEVEN', 'END_OF_DATA']),
   leverage: z.number().int().min(1).max(20).optional(), marginUsedInr: z.number().finite().nonnegative().optional(), liquidationPrice: z.number().finite().positive().nullable().optional(),
   fundingInr: z.number().finite().optional(), marginRoiPct: z.number().finite().optional(), events: z.array(event) }).strict();
 const position = z.object({ side: z.enum(['LONG', 'SHORT']), entryPrice: decimal, quantity: decimal, contractMultiplier: decimal, entryFeeInr: decimal,

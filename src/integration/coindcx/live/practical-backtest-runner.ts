@@ -6,18 +6,36 @@ import { toIndicatorCalcDecimal } from '../../../indicators/decimal/indicator-ca
 import type { RestCandleRecord, HistoricalCandleQuery, HistoricalResolution } from '../../../market-data/rest-candle-reader';
 import { sha256CanonicalJson } from '../../../risk/canonical';
 import type { IndicatorPoint } from '../../../indicators/types';
-import { atrBreakoutV1Definition, emaTrendV1Definition, rsiMomentumV1Definition, multiTimeframeTrendV1Definition, createStrategyIndicatorBindings, StrategyReadonlyMap,
+import { atrBreakoutV1Definition, deltaAtr, emaTrendV1Definition, rsiMomentumV1Definition, multiTimeframeTrendV1Definition, createStrategyIndicatorBindings, StrategyReadonlyMap,
   supertrendV1Definition, vwapMeanReversionV1Definition,
-  type StrategyCandleSnapshot, type StrategyDecision, type StrategyKernel, type StrategyIndicatorBinding } from '../../../strategies';
+  type DeltaCandle, type DeltaStrategyBarResult, type StrategyCandleSnapshot, type StrategyDecision, type StrategyKernel, type StrategyIndicatorBinding } from '../../../strategies';
 import type { InrFuturesInstrument } from '../models';
 import { atr as wilderAtr, costGate, macroTrendGates, type GateCandle } from './strategy-gates';
-import { FUTURES_STRATEGY_DEFINITIONS, isFuturesEventStrategy, withFuturesStrategyDefaults, type FuturesResearchContext } from './futures-strategies';
+import { FUTURES_STRATEGY_DEFINITIONS, isFuturesEventStrategy, type FuturesResearchContext } from './futures-strategies';
+import {
+  ALL_BACKTEST_STRATEGY_IDS,
+  UNSUPPORTED_PROVIDER_CAPABILITIES,
+  buildClosed4hDeltaCandles,
+  createDeltaStrategySession,
+  isDeltaOfflineStrategyId,
+  normalizeDeltaBacktestParameters,
+  resolveBacktestStrategyDefaults,
+  toDeltaCandle,
+  type DeltaStrategySessionAdapter,
+  type UnsupportedProviderCapabilityDisclosure,
+} from './practical-backtest-delta-adapter';
 export { withFuturesStrategyDefaults } from './futures-strategies';
+export {
+  ALL_BACKTEST_STRATEGY_IDS,
+  UNSUPPORTED_PROVIDER_CAPABILITIES,
+  type BacktestStrategyId,
+  type UnsupportedProviderCapabilityDisclosure,
+} from './practical-backtest-delta-adapter';
 
 export const backtestConfigSchema = z.object({
   coin: z.string().regex(/^[A-Z0-9]{1,24}$/),
   timeframe: z.enum(['1m', '3m', '5m', '15m', '30m', '45m', '1h', '2h', '4h']).default('15m'),
-  strategy: z.enum(['ema-trend', 'rsi-momentum', 'atr-breakout', 'multi-timeframe-trend', 'supertrend', 'vwap-mean-reversion', 'liquidity_sweep_sfp', 'liquidity_sweep_mss', 'vol_climax_reversal', 'bb_squeeze_adx']).default('ema-trend'),
+  strategy: z.enum(ALL_BACKTEST_STRATEGY_IDS).default('ema-trend'),
   parameters: z.record(z.unknown()).default({}),
   bars: z.number().int().min(30).max(1000).default(300),
   days: z.number().int().min(1).max(365).optional(),
@@ -25,6 +43,8 @@ export const backtestConfigSchema = z.object({
   toDate: z.string().max(40).optional(),
   fromMs: z.number().int().positive().safe().optional(),
   toMs: z.number().int().positive().safe().optional(),
+  warmupLookbackBars: z.number().int().min(0).max(5000).optional(),
+  historyStartMs: z.number().int().positive().safe().optional(),
   capitalInr: z.number().finite().positive().max(1_000_000_000).default(5000),
   maxOrderNotionalInr: z.number().finite().positive().max(1_000_000_000).default(700),
   leverage: z.number().int().min(1).max(20).default(3),
@@ -42,17 +62,23 @@ export const backtestConfigSchema = z.object({
   breakevenAt1R: z.boolean().default(false),
   sizingMode: z.enum(['FIXED_NOTIONAL', 'RISK_PERCENT']).default('FIXED_NOTIONAL'),
   riskPerTradePct: z.number().finite().positive().max(100).default(2),
+  maxDailyLossPct: z.number().finite().min(0).lt(100).default(0),
   gstRatePct: z.number().finite().min(0).max(100).default(0),
   cooldownBars: z.number().int().min(0).max(1000).default(0),
   exitOnOppositeSignal: z.boolean().default(true),
   holdSignalOnZero: z.boolean().default(false),
+  signalExitTiming: z.enum(['BAR_CLOSE', 'NEXT_OPEN']).default('BAR_CLOSE'),
+  slBeforeLiquidation: z.boolean().default(false),
+  triggerSource: z.enum(['TRADE', 'MARK']).default('TRADE'),
   use4hTrend200: z.boolean().default(false),
   use4hTrend100: z.boolean().default(false),
   costGateMult: z.number().finite().min(-100).max(1000).default(0),
   rtCost: z.number().finite().min(0).max(1).optional(),
+  walkForwardWindows: z.number().int().min(2).max(12).optional(),
   // Optional here so object-schema API compositions preserve whether the caller supplied a rate.
-  fundingMode: z.enum(['EXCLUDED', 'MODELED_FIXED_BPS']).optional(),
+  fundingMode: z.enum(['EXCLUDED', 'MODELED_FIXED_BPS', 'HISTORICAL_8H']).optional(),
   fundingRateBpsPer8h: z.number().finite().min(-100).max(100).optional(),
+  feeMode: z.enum(['taker', 'taker_maker_tp', 'maker', 'maker_maker']).optional(),
   makerFeeBps: z.number().finite().min(0).max(100).default(2),
   takerFeeBps: z.number().finite().min(0).max(100).default(5),
   slippageBps: z.number().finite().min(0).max(100).default(2),
@@ -73,7 +99,16 @@ export const futuresConfigSchema = backtestConfigSchema.pick({ leverage: true, m
   sizingMode: true, riskPerTradePct: true, gstRatePct: true, cooldownBars: true, exitOnOppositeSignal: true, holdSignalOnZero: true,
   use4hTrend200: true, use4hTrend100: true, costGateMult: true, rtCost: true });
 export function parseBacktestConfig(input: unknown): PracticalBacktestConfig {
-  const config = backtestConfigSchema.parse(withFuturesStrategyDefaults(input));
+  const config = backtestConfigSchema.parse(resolveBacktestStrategyDefaults(input));
+  if (config.triggerSource === 'MARK') {
+    throw new Error('UNSUPPORTED_PROVIDER_CAPABILITY: Historical 1m mark-price triggers are unavailable on CoinDCX public feeds and are not silently approximated.');
+  }
+  if (config.fundingMode === 'HISTORICAL_8H') {
+    throw new Error('UNSUPPORTED_PROVIDER_CAPABILITY: Historical 8h funding-rate feed is unavailable on CoinDCX public feeds and are not silently approximated.');
+  }
+  if (config.historyStartMs !== undefined && config.fromMs !== undefined && config.historyStartMs > config.fromMs) {
+    throw new Error('INVALID_HISTORY_WINDOW');
+  }
   config.fundingMode ??= config.fundingRateBpsPer8h === undefined ? 'EXCLUDED' : 'MODELED_FIXED_BPS';
   config.fundingRateBpsPer8h ??= 1;
   if (config.maintenanceMarginRateBps >= 10000 / config.leverage) throw new z.ZodError([{ code: 'custom', path: ['maintenanceMarginRateBps'], message: 'Maintenance margin must be below initial margin at the selected leverage.' }]);
@@ -100,10 +135,24 @@ export function virtualContract(instrument: BacktestInstrumentSource, rate: numb
     ...(instrument.priceIncrement?.gt(0) ? { tickSize: instrument.priceIncrement.toFixed() } : {}) };
 }
 export function roundTripCostFraction(config: PracticalBacktestConfig): number {
-  return config.rtCost ?? 2 * (config.fillLiquidity === 'MAKER' ? config.makerFeeBps : config.takerFeeBps) / 10000 * (1 + config.gstRatePct / 100)
+  if (config.rtCost !== undefined) return config.rtCost;
+  const gstMult = 1 + config.gstRatePct / 100;
+  if (config.feeMode !== undefined) {
+    const entryBps = config.feeMode === 'maker' || config.feeMode === 'maker_maker' ? config.makerFeeBps : config.takerFeeBps;
+    const exitBps = config.feeMode === 'maker' || config.feeMode === 'maker_maker' || config.feeMode === 'taker_maker_tp'
+      ? config.makerFeeBps : config.takerFeeBps;
+    const entrySlipBps = config.feeMode === 'maker_maker' ? 0 : config.slippageBps;
+    const exitSlipBps = config.feeMode === 'maker_maker' ? 0 : config.stopSlippageBps;
+    const spread = config.feeMode === 'maker_maker' ? 0 : config.spreadBps;
+    return (entryBps + exitBps) / 10000 * gstMult + (entrySlipBps + exitSlipBps + spread) / 10000;
+  }
+  return 2 * (config.fillLiquidity === 'MAKER' ? config.makerFeeBps : config.takerFeeBps) / 10000 * gstMult
     + (config.slippageBps + config.stopSlippageBps + config.spreadBps) / 10000;
 }
 export function strategyParameters(config: PracticalBacktestConfig): Readonly<Record<string, unknown>> {
+  if (isDeltaOfflineStrategyId(config.strategy)) {
+    return normalizeDeltaBacktestParameters(config.strategy, config.parameters, config.rtCost).normalized;
+  }
   return isFuturesEventStrategy(config.strategy) ? { ...config.parameters, use4hTrend100: config.use4hTrend100,
     use4hTrend200: config.use4hTrend200, costGateMult: config.costGateMult, rtCost: roundTripCostFraction(config) } : config.parameters;
 }
@@ -115,7 +164,7 @@ export interface ChartCandle { readonly timeMs: number; readonly open: number; r
 export interface PracticalBacktestTrade {
   readonly tradeId: string; readonly side: 'LONG' | 'SHORT'; readonly entryTimeIso: string; readonly entryPrice: number;
   readonly exitTimeIso: string; readonly exitPrice: number; readonly quantity: number; readonly grossPnlInr: number;
-  readonly feeInr: number; readonly netPnlInr: number; readonly exitReason: 'SIGNAL_FLAT' | 'SIGNAL_REVERSAL' | 'SIGNAL_EXIT' | 'TARGET_CHANGE' | 'STOP_LOSS' | 'TRAILING_STOP' | 'TAKE_PROFIT' | 'LIQUIDATION' | 'BREAKEVEN' | 'END_OF_DATA';
+  readonly feeInr: number; readonly netPnlInr: number; readonly exitReason: 'SIGNAL_FLAT' | 'SIGNAL_REVERSAL' | 'SIGNAL_EXIT' | 'TARGET_CHANGE' | 'XSIG' | 'DAILY' | 'STOP_LOSS' | 'TRAILING_STOP' | 'TAKE_PROFIT' | 'LIQUIDATION' | 'BREAKEVEN' | 'END_OF_DATA';
   readonly gstInr?: number | undefined;
   readonly leverage: number; readonly marginUsedInr: number; readonly liquidationPrice: number | null; readonly fundingInr: number; readonly marginRoiPct: number;
   readonly events: readonly PracticalTradeEvent[];
@@ -124,12 +173,29 @@ export interface PracticalTradeEvent {
   readonly type: 'DECISION_RECORDED' | 'ENTRY_FILL' | 'SL_TP_ARMED' | 'TRAILING_STOP_UPDATED' | 'BREAKEVEN_ARMED' | 'FUNDING_SETTLEMENT' | 'EXIT_FILL';
   readonly timestampMs: number; readonly details: Readonly<Record<string, string | number | null>>;
 }
+export interface WalkForwardWindowSummary {
+  readonly index: number; readonly label: string; readonly fromMs: number; readonly toMs: number;
+  readonly fromIso: string; readonly toIso: string; readonly bars: number; readonly totalTrades: number;
+  readonly netPnlInr: number; readonly grossPnlInr: number; readonly totalFeesInr: number; readonly totalFundingInr: number;
+  readonly winRatePct: number; readonly profitFactor: number | null; readonly maxDrawdownPct: number; readonly returnPct: number;
+}
+export interface PracticalBacktestDiagnostics {
+  readonly SKIPPED_MIN_NOTIONAL: number; readonly INSUFFICIENT_MARGIN: number;
+  readonly signals: number; readonly skippedInPosition: number; readonly skippedCooldown: number;
+  readonly skippedMargin: number; readonly skippedDailyHalt: number; readonly skippedMinNotional: number;
+  readonly skippedRiskBudget: number; readonly skippedAtrWarmup: number; readonly skippedCostGate: number;
+  readonly dailyHalts: number; readonly dailyBreakerKind: 'BACKTEST_MTM_EQUITY_BREAKER';
+  readonly filterRejections: Readonly<Record<string, number>>;
+}
 export interface PracticalBacktestReport {
   readonly runId: string; readonly mode: 'BACKTEST'; readonly pair: string; readonly config: PracticalBacktestConfig;
   readonly completedAtIso: string; readonly sizingMode: 'BOUNDED_RESEARCH'; readonly assumptions: readonly string[];
   readonly conversion: { readonly inrPerUsdt: number; readonly source: 'OPERATOR_FIXED' | 'CURRENT_PROVIDER_SNAPSHOT' };
   readonly instrument: VirtualContract; readonly totalFundingInr: number; readonly fundingLabel: string; readonly liveLocked: true; readonly protectionMode: '1M' | 'HTF';
-  readonly diagnostics: { readonly SKIPPED_MIN_NOTIONAL: number; readonly INSUFFICIENT_MARGIN: number };
+  readonly diagnostics: PracticalBacktestDiagnostics;
+  readonly unsupportedProviderCapabilities: readonly UnsupportedProviderCapabilityDisclosure[];
+  readonly warmup?: { readonly warmupBarsLoaded: number; readonly historyStartMs: number; readonly evaluationStartMs: number; readonly evaluationEndMs: number };
+  readonly walkForward?: readonly WalkForwardWindowSummary[];
   readonly summary: { readonly netPnlInr: number; readonly grossPnlInr: number; readonly totalFeesInr: number; readonly winRatePct: number;
     readonly profitFactor: number | null; readonly maxDrawdownPct: number; readonly totalTrades: number; readonly fundingNote: string;
     readonly totalFundingInr: number; readonly liquidationCount: number; readonly skippedMinNotionalCount: number;
@@ -144,14 +210,22 @@ export const researchPair = (coin: string): string => `B-${coin}_USDT`;
 const numeric = (value: Decimal): number => value.toDecimalPlaces(10).toNumber();
 const candleIdentity = (c: RestCandleRecord) => [c.pair, c.openTimeMs, c.open.toFixed(), c.high.toFixed(), c.low.toFixed(), c.close.toFixed(), c.volume.toFixed()];
 
-/** Real Phase 10 kernels and indicator bindings, evaluated once per closed bar. */
+/** Real Phase 10, Futures Event, and parity-verified Delta kernels evaluated once per closed bar. */
 export class HistoricalStrategySession {
   readonly kernel: StrategyKernel;
   readonly #bindings: readonly StrategyIndicatorBinding[];
   readonly #latest = new Map<number, StrategyCandleSnapshot>();
   readonly #points = new Map<string, IndicatorPoint<unknown>>();
   readonly #buffers = new Map<number, RestCandleRecord[]>();
-  public constructor(pair: string, strategy: PracticalBacktestConfig['strategy'], minutes: number, firstOpenMs: number, overrides: Readonly<Record<string, unknown>> = {}) {
+  readonly #deltaAdapter: DeltaStrategySessionAdapter | null = null;
+  public constructor(pair: string, strategy: PracticalBacktestConfig['strategy'], minutes: number, firstOpenMs: number, overrides: Readonly<Record<string, unknown>> = {}, closed4hBars?: readonly DeltaCandle[]) {
+    if (isDeltaOfflineStrategyId(strategy)) {
+      const adapter = createDeltaStrategySession(pair, strategy, minutes, overrides, closed4hBars);
+      this.kernel = adapter.kernel;
+      this.#bindings = [];
+      this.#deltaAdapter = adapter;
+      return;
+    }
     const definition = isFuturesEventStrategy(strategy) ? FUTURES_STRATEGY_DEFINITIONS[strategy] : strategy === 'ema-trend' ? emaTrendV1Definition : strategy === 'rsi-momentum' ? rsiMomentumV1Definition
       : strategy === 'supertrend' ? supertrendV1Definition : strategy === 'vwap-mean-reversion' ? vwapMeanReversionV1Definition
       : strategy === 'multi-timeframe-trend' ? multiTimeframeTrendV1Definition : atrBreakoutV1Definition;
@@ -169,7 +243,10 @@ export class HistoricalStrategySession {
       bootstrapStartOpenTimeMs: Math.ceil(firstOpenMs / (timeframeMinutes * 60_000)) * timeframeMinutes * 60_000 })) });
     this.#bindings = createStrategyIndicatorBindings(this.kernel);
   }
-  public update(record: RestCandleRecord, researchContext?: FuturesResearchContext): { decision: StrategyDecision | null; indicators: Readonly<Record<string, unknown>> } {
+  public update(record: RestCandleRecord, researchContext?: FuturesResearchContext): { decision: StrategyDecision | null; indicators: Readonly<Record<string, unknown>>; deltaEvent?: DeltaStrategyBarResult } {
+    if (this.#deltaAdapter) {
+      return this.#deltaAdapter.update(record);
+    }
     const minutes = this.kernel.triggerTimeframeMinutes, closeTime = record.openTimeMs + minutes * 60_000;
     const closed: StrategyCandleSnapshot[] = [];
     for (const origin of this.kernel.indicatorBootstrapIdentity) {
@@ -315,34 +392,41 @@ export class VirtualFillBook {
   }
   public entry(decision: StrategyDecision, rawPrice: Decimal, timeMs: number, approvedQuantity?: string, multiplier?: string, signalAtr?: number | null): boolean {
     if (this.state.position || decision.status !== 'READY' || !decision.targetExposure || decision.targetExposure === 'FLAT') return false;
-    const side = decision.targetExposure, price = this.fillPrice(rawPrice, side === 'LONG' ? 1 : -1);
+    const side = decision.targetExposure;
+    const price = this.config.feeMode === 'maker_maker' ? rawPrice : this.fillPrice(rawPrice, side === 'LONG' ? 1 : -1);
     if (timeMs < this.state.nextEntryTimeMs) { this.state.diagnostics.skippedCooldownCount++; return false; }
     if ((this.config.stopLossMode === 'ATR' || this.config.takeProfitMode === 'ATR' || this.config.trailingAtrMult > 0)
       && !(signalAtr && Number.isFinite(signalAtr) && signalAtr > 0)) { this.state.diagnostics.skippedAtrWarmupCount++; return false; }
-    const feeRate = this.feeRate(), cash = new Decimal(this.state.cashInr), leverage = this.config.leverage;
+    const entryFeeRate = this.entryFeeRate(), stopExitFeeRate = this.exitFeeRate('STOP_LOSS');
+    const cash = new Decimal(this.state.cashInr), leverage = this.config.leverage;
     if (!cash.gt(0)) { this.state.diagnostics.skippedInsufficientMarginCount++; return false; }
-    const allocation = Decimal.min(this.config.maxOrderNotionalInr, cash.div(new Decimal(1).div(leverage).plus(feeRate)));
+    const allocation = Decimal.min(this.config.maxOrderNotionalInr, cash.div(new Decimal(1).div(leverage).plus(entryFeeRate)));
     const contractMultiplier = multiplier ?? this.contract?.contractMultiplier ?? '1', unit = price.times(contractMultiplier).times(this.inrPerUsdt);
     let desired = approvedQuantity === undefined ? allocation.div(unit) : new Decimal(approvedQuantity);
+    let constrainedByRiskBudget = false;
     if (this.config.sizingMode === 'RISK_PERCENT') {
       const riskBudget = cash.times(this.config.riskPerTradePct).div(100);
       const model = protectivePrices(this.config, price, allocation, side, signalAtr);
       const distance = price.minus(model.stopPrice!).abs(), stop = new Decimal(model.stopPrice!);
       const adverseStop = this.fillPrice(stop, side === 'LONG' ? -1 : 1, true);
-      const perUnitCosts = price.plus(adverseStop).times(feeRate).plus(price.minus(rawPrice).abs()).plus(stop.minus(adverseStop).abs())
+      const perUnitCosts = price.times(entryFeeRate).plus(adverseStop.times(stopExitFeeRate))
+        .plus(price.minus(rawPrice).abs()).plus(stop.minus(adverseStop).abs())
         .times(contractMultiplier).times(this.inrPerUsdt);
       const availableRisk = this.config.stopLossMode === 'INR' ? riskBudget.minus(this.config.stopLossValue) : riskBudget;
       const loss = this.config.stopLossMode === 'INR' ? perUnitCosts : distance.times(contractMultiplier).times(this.inrPerUsdt).plus(perUnitCosts);
       if (!availableRisk.gt(0)) { this.state.diagnostics.skippedRiskBudgetCount++; return false; }
       const riskQuantity = loss.gt(0) ? availableRisk.div(loss) : allocation.div(unit);
+      if (riskQuantity.lt(desired)) constrainedByRiskBudget = true;
       desired = Decimal.min(desired, allocation.div(unit), riskQuantity);
     }
     const lot = new Decimal(this.contract?.quantityIncrement ?? '0.000000000000000001');
     const quantity = desired.div(lot).floor().times(lot), notional = quantity.times(unit);
     if (!quantity.gt(0) || quantity.lt(this.contract?.minQuantity ?? 0) || notional.lt(this.contract?.minNotionalInr ?? 0)) {
-      this.state.diagnostics.skippedMinNotionalCount++; return false;
+      if (constrainedByRiskBudget) this.state.diagnostics.skippedRiskBudgetCount++;
+      this.state.diagnostics.skippedMinNotionalCount++;
+      return false;
     }
-    const initialMargin = notional.div(leverage), fee = notional.times(feeRate);
+    const initialMargin = notional.div(leverage), fee = notional.times(entryFeeRate);
     if (notional.gt(this.config.maxOrderNotionalInr) || initialMargin.plus(fee).gt(cash)) {
       this.state.diagnostics.skippedInsufficientMarginCount++; return false;
     }
@@ -385,14 +469,14 @@ export class VirtualFillBook {
     }
     return total;
   }
-  public exit(rawPrice: Decimal, timeMs: number, reason: PracticalBacktestTrade['exitReason']): PracticalBacktestTrade | null {
+  public exit(rawPrice: Decimal, timeMs: number, reason: PracticalBacktestTrade['exitReason'], isOpenTimingExit = false): PracticalBacktestTrade | null {
     const p = this.state.position; if (!p) return null;
     const liquidated = reason === 'LIQUIDATION';
-    const exit = liquidated ? rawPrice : this.fillPrice(rawPrice, p.side === 'LONG' ? -1 : 1, ['STOP_LOSS', 'TRAILING_STOP', 'BREAKEVEN'].includes(reason));
+    const makerMakerTp = reason === 'TAKE_PROFIT' && this.config.feeMode === 'maker_maker';
+    const exit = liquidated || makerMakerTp ? rawPrice : this.fillPrice(rawPrice, p.side === 'LONG' ? -1 : 1, ['STOP_LOSS', 'TRAILING_STOP', 'BREAKEVEN'].includes(reason));
     let gross = exit.minus(p.entryPrice).times(p.quantity).times(p.contractMultiplier).times(this.inrPerUsdt).times(p.side === 'LONG' ? 1 : -1);
     if (liquidated) gross = Decimal.max(gross, new Decimal(p.marginUsedInr).negated());
-    const exitFee = exit.times(p.quantity).times(p.contractMultiplier).times(this.inrPerUsdt)
-      .times(liquidated ? new Decimal(this.config.liquidationFeeBps).div(10000).times(new Decimal(1).plus(new Decimal(this.config.gstRatePct).div(100))) : this.feeRate());
+    const exitFee = exit.times(p.quantity).times(p.contractMultiplier).times(this.inrPerUsdt).times(this.exitFeeRate(reason));
     const gst = new Decimal(p.entryGstInr).plus(exitFee.times(this.config.gstRatePct).div(100 + this.config.gstRatePct));
     const fees = new Decimal(p.entryFeeInr).plus(exitFee), funding = new Decimal(p.fundingInr), net = gross.minus(fees).plus(funding);
     // Funding has already settled into cash and must not be applied twice on exit.
@@ -406,10 +490,15 @@ export class VirtualFillBook {
         liquidationFeeInr: liquidated ? numeric(exitFee) : 0, gstInr: numeric(exitFee.times(this.config.gstRatePct).div(100 + this.config.gstRatePct)),
         fundingInr: numeric(funding), grossPnlInr: numeric(gross), netPnlInr: numeric(net) } }] };
     const step = Number(timeframeResolution[this.config.timeframe]) * 60_000;
-    this.state.nextEntryTimeMs = this.config.cooldownBars > 0 ? (Math.floor((timeMs - 1) / step) + 1 + this.config.cooldownBars) * step : timeMs;
+    if (this.config.signalExitTiming === 'NEXT_OPEN') {
+      const exitBarOpen = isOpenTimingExit ? Math.floor(timeMs / step) * step : Math.floor((timeMs - 1) / step) * step;
+      this.state.nextEntryTimeMs = exitBarOpen + (1 + this.config.cooldownBars) * step;
+    } else {
+      this.state.nextEntryTimeMs = this.config.cooldownBars > 0 ? (Math.floor((timeMs - 1) / step) + 1 + this.config.cooldownBars) * step : timeMs;
+    }
     this.state.trades.push(trade); this.state.position = null; return trade;
   }
-  public protection(bar: RestCandleRecord, closeTimeMs: number): PracticalBacktestTrade | null {
+  public protection(bar: RestCandleRecord, closeTimeMs: number, isEntryBar = false): PracticalBacktestTrade | null {
     const p = this.state.position; if (!p) return null;
     const hit = (level: Decimal, adverse: boolean) => (p.side === 'LONG') === adverse ? bar.low.lte(level) : bar.high.gte(level);
     const hard = p.stopPrice === null ? null : new Decimal(p.stopPrice), trail = p.trailingStopPrice === null ? null : new Decimal(p.trailingStopPrice);
@@ -420,9 +509,24 @@ export class VirtualFillBook {
     const trailingActive = trail !== null && (stop === null || (p.side === 'LONG' ? trail.gt(stop) : trail.lt(stop)));
     const activeStop = trailingActive ? trail : stop;
     if (activeStop && target && hit(activeStop, true) && hit(target, false)) this.state.diagnostics.ambiguousCandleCount++;
-    if (p.liquidationPrice !== null && hit(new Decimal(p.liquidationPrice), true)) return this.exit(new Decimal(p.liquidationPrice), closeTimeMs, 'LIQUIDATION');
-    if (activeStop && hit(activeStop, true)) return this.exit(p.side === 'LONG' ? Decimal.min(bar.open, activeStop) : Decimal.max(bar.open, activeStop), closeTimeMs,
-      trailingActive ? 'TRAILING_STOP' : be !== null && activeStop.eq(be) ? 'BREAKEVEN' : 'STOP_LOSS');
+    const liqPx = p.liquidationPrice === null ? null : new Decimal(p.liquidationPrice);
+    if (liqPx !== null) {
+      if (this.config.slBeforeLiquidation) {
+        const gapLiq = !isEntryBar && (p.side === 'LONG' ? bar.open.lte(liqPx) : bar.open.gte(liqPx));
+        const liqHit = hit(liqPx, true);
+        const slFirst = activeStop !== null && (p.side === 'LONG' ? activeStop.gt(liqPx) : activeStop.lt(liqPx));
+        if (gapLiq || (liqHit && !slFirst)) return this.exit(liqPx, closeTimeMs, 'LIQUIDATION');
+      } else if (hit(liqPx, true)) {
+        return this.exit(liqPx, closeTimeMs, 'LIQUIDATION');
+      }
+    }
+    if (activeStop && hit(activeStop, true)) {
+      const stopFill = isEntryBar && this.config.signalExitTiming === 'NEXT_OPEN'
+        ? activeStop
+        : p.side === 'LONG' ? Decimal.min(bar.open, activeStop) : Decimal.max(bar.open, activeStop);
+      return this.exit(stopFill, closeTimeMs,
+        trailingActive ? 'TRAILING_STOP' : be !== null && activeStop.eq(be) ? 'BREAKEVEN' : 'STOP_LOSS');
+    }
     if (target && hit(target, false)) return this.exit(target, closeTimeMs, 'TAKE_PROFIT');
     const peak = p.side === 'LONG' ? Decimal.max(p.peakFavorablePrice, bar.high) : Decimal.min(p.peakFavorablePrice, bar.low);
     p.peakFavorablePrice = peak.toFixed();
@@ -431,7 +535,7 @@ export class VirtualFillBook {
       && peak.minus(p.entryPrice).times(p.side === 'LONG' ? 1 : -1).gte(p.originalSlDistance)) {
       const entry = new Decimal(p.entryPrice), entryRate = new Decimal(p.entryFeeInr).div(entry.times(p.quantity).times(p.contractMultiplier).times(this.inrPerUsdt));
       const sign = p.side === 'LONG' ? 1 : -1;
-      let price = entry.times(new Decimal(1).plus(entryRate.times(sign))).div(new Decimal(1).minus(this.feeRate().times(sign)));
+      let price = entry.times(new Decimal(1).plus(entryRate.times(sign))).div(new Decimal(1).minus(this.exitFeeRate('BREAKEVEN').times(sign)));
       if (this.contract?.tickSize) { const ticks = price.div(this.contract.tickSize); price = (sign === 1 ? ticks.ceil() : ticks.floor()).times(this.contract.tickSize); }
       p.breakevenArmed = true; p.breakevenStopPrice = price.toFixed();
       p.events.push({ type: 'BREAKEVEN_ARMED', timestampMs: closeTimeMs, details: { originalSlDistance: p.originalSlDistance, breakevenStopPrice: price.toFixed(), effectiveFromMs: closeTimeMs } });
@@ -451,8 +555,29 @@ export class VirtualFillBook {
     return price.times(new Decimal(1).plus(new Decimal(stop ? this.config.stopSlippageBps : this.config.slippageBps)
       .plus(new Decimal(this.config.spreadBps).div(2)).div(10000).times(direction)));
   }
-  private feeRate(): Decimal { return new Decimal(this.config.fillLiquidity === 'MAKER' ? this.config.makerFeeBps : this.config.takerFeeBps).div(10000).times(new Decimal(1).plus(new Decimal(this.config.gstRatePct).div(100))); }
+  private feeRateForBps(bps: number): Decimal {
+    return new Decimal(bps).div(10000).times(new Decimal(1).plus(new Decimal(this.config.gstRatePct).div(100)));
+  }
+  private entryFeeRate(): Decimal {
+    if (this.config.feeMode !== undefined) {
+      const bps = this.config.feeMode === 'maker' || this.config.feeMode === 'maker_maker' ? this.config.makerFeeBps : this.config.takerFeeBps;
+      return this.feeRateForBps(bps);
+    }
+    return this.feeRate();
+  }
+  private exitFeeRate(reason: PracticalBacktestTrade['exitReason']): Decimal {
+    if (reason === 'LIQUIDATION') return this.feeRateForBps(this.config.liquidationFeeBps);
+    if (this.config.feeMode !== undefined) {
+      const bps = reason === 'TAKE_PROFIT' && ['taker_maker_tp', 'maker', 'maker_maker'].includes(this.config.feeMode)
+        ? this.config.makerFeeBps : this.config.takerFeeBps;
+      return this.feeRateForBps(bps);
+    }
+    return this.feeRate();
+  }
+  private feeRate(): Decimal { return this.feeRateForBps(this.config.fillLiquidity === 'MAKER' ? this.config.makerFeeBps : this.config.takerFeeBps); }
 }
+
+const DAY_MS_UTC = 86_400_000;
 
 export class PracticalBacktestRunner {
   readonly #instruments = new Map<string, Promise<BacktestInstrumentSource>>();
@@ -465,34 +590,55 @@ export class PracticalBacktestRunner {
     const ranged = config.days !== undefined || config.fromDate !== undefined || config.toDate !== undefined || config.fromMs !== undefined || config.toMs !== undefined;
     const end = Math.floor(endTimeMs / interval) * interval;
     const window = ranged ? resolveHistoryWindow(config, now) : { fromMs: end - config.bars * interval, toMs: end };
+    let loadFromMs = window.fromMs;
+    if (config.historyStartMs !== undefined) {
+      const aligned = Math.floor(config.historyStartMs / interval) * interval;
+      if (aligned > window.fromMs) throw new Error('INVALID_HISTORY_WINDOW');
+      loadFromMs = aligned;
+    } else if (config.warmupLookbackBars !== undefined && config.warmupLookbackBars > 0) {
+      loadFromMs = window.fromMs - config.warmupLookbackBars * interval;
+    }
+    const loadWindow = { fromMs: loadFromMs, toMs: window.toMs };
+    const totalLoadBars = Math.round((loadWindow.toMs - loadWindow.fromMs) / interval);
     const archive = this.options.archive ?? new HistoricalMinuteArchive(this.options.archiveRoot ?? path.resolve('.local'), this.options.nowMs ?? Date.now);
-    const gates = config.use4hTrend100 || config.use4hTrend200;
+    const isDelta = isDeltaOfflineStrategyId(config.strategy);
+    const gates = config.use4hTrend100 || config.use4hTrend200 || isDelta;
     const cached = ranged || this.options.archive || this.options.archiveRoot || gates ? await archive.read(pair) : [];
-    const cachedWindow = cached.filter(c => c.openTimeMs >= window.fromMs && c.openTimeMs < window.toMs);
-    const hasMinutes = cachedWindow.length > 0 && !missingMinuteRanges(cachedWindow, window).length;
+    const cachedWindow = cached.filter(c => c.openTimeMs >= loadWindow.fromMs && c.openTimeMs < loadWindow.toMs);
+    const hasMinutes = cachedWindow.length > 0 && !missingMinuteRanges(cachedWindow, loadWindow).length;
     const nonNative = !['1', '5', '15', '60'].includes(timeframeResolution[config.timeframe]);
     const rate = await this.rate(config), contract = await this.contract(pair, rate);
-    if (ranged || hasMinutes || nonNative || gates) {
-      const source = hasMinutes ? cachedWindow : await archive.ensureRange(this.options.client, pair, window, this.options.signal);
-      if (missingMinuteRanges(source, window).length) throw new Error('INCOMPLETE_CANDLE_HISTORY');
-      const candles = aggregateMinutes(source, interval / 60_000, window);
+    if (ranged || hasMinutes || nonNative || gates || (loadFromMs < window.fromMs && totalLoadBars > 1000)) {
+      const source = hasMinutes ? cachedWindow : await archive.ensureRange(this.options.client, pair, loadWindow, this.options.signal);
+      if (missingMinuteRanges(source, loadWindow).length) throw new Error('INCOMPLETE_CANDLE_HISTORY');
+      const candles = aggregateMinutes(source, interval / 60_000, loadWindow);
       const macro = gates ? await archive.read(pair) : source;
-      return this.simulate(ranged ? { ...config, ...window } : config, candles, rate, contract, source, macro);
+      return this.simulate(ranged ? { ...config, ...window } : config, candles, rate, contract, source, macro, window.fromMs);
     }
     const candles = await fetchHistoricalCandles(this.options.client, { pair, resolution: timeframeResolution[config.timeframe],
-      bars: config.bars, endTimeMs, signal: this.options.signal });
-    return this.simulate(config, candles, rate, contract);
+      bars: totalLoadBars, endTimeMs, signal: this.options.signal });
+    return this.simulate(config, candles, rate, contract, undefined, undefined, window.fromMs);
   }
-  /** Synthetic HTF inputs retain their legacy fallback. An explicit 1m source must cover the entire replay. */
+  /** Synthetic HTF inputs retain their legacy fallback. An explicit 1m source must cover the entire evaluation window (or warmup+evaluation). */
   public async runOnCandles(input: unknown, records: readonly RestCandleRecord[], minuteRecords?: readonly RestCandleRecord[]): Promise<PracticalBacktestReport> {
     if (!records.length) throw new Error('INCOMPLETE_CANDLE_HISTORY');
     const config = parseBacktestConfig(input), rate = await this.rate(config), step = Number(timeframeResolution[config.timeframe]) * 60_000;
-    const end = Math.floor((config.endTimeMs ?? records.at(-1)!.openTimeMs + step) / step) * step;
+    const end = config.toMs ?? Math.floor((config.endTimeMs ?? records.at(-1)!.openTimeMs + step) / step) * step;
     if (end > (this.options.nowMs ?? Date.now)()) throw new Error('FUTURE_HISTORY_REFUSED');
-    const candles = verifiedCandles(records, researchPair(config.coin), step, end - config.bars * step, end);
-    const retained = (config.use4hTrend100 || config.use4hTrend200) && (this.options.archive || this.options.archiveRoot)
+    const evalFromMs = config.fromMs ?? (end - config.bars * step);
+    let loadFromMs = evalFromMs;
+    if (config.historyStartMs !== undefined) {
+      const aligned = Math.floor(config.historyStartMs / step) * step;
+      if (aligned > evalFromMs) throw new Error('INVALID_HISTORY_WINDOW');
+      loadFromMs = aligned;
+    } else if (config.warmupLookbackBars !== undefined && config.warmupLookbackBars > 0) {
+      loadFromMs = evalFromMs - config.warmupLookbackBars * step;
+    }
+    const candles = verifiedCandles(records, researchPair(config.coin), step, loadFromMs, end);
+    const needsMacro = config.use4hTrend100 || config.use4hTrend200 || isDeltaOfflineStrategyId(config.strategy);
+    const retained = needsMacro && (this.options.archive || this.options.archiveRoot)
       ? await (this.options.archive ?? new HistoricalMinuteArchive(this.options.archiveRoot!, this.options.nowMs ?? Date.now)).read(researchPair(config.coin)) : [];
-    return this.simulate(config, candles, rate, await this.contract(researchPair(config.coin), rate), minuteRecords, retained.length ? retained : minuteRecords);
+    return this.simulate(config, candles, rate, await this.contract(researchPair(config.coin), rate), minuteRecords, retained.length ? retained : minuteRecords, evalFromMs);
   }
 
   private async contract(pair: string, rate: number): Promise<VirtualContract> {
@@ -508,84 +654,277 @@ export class PracticalBacktestRunner {
     if (rate === undefined || !Number.isFinite(rate) || rate <= 0 || rate > 10000) throw new Error('INR_CONVERSION_REQUIRED'); return rate;
   }
   private simulate(config: PracticalBacktestConfig, candles: readonly RestCandleRecord[], rate: number, contract: VirtualContract,
-    minuteRecords?: readonly RestCandleRecord[], macroSource = minuteRecords): PracticalBacktestReport {
+    minuteRecords?: readonly RestCandleRecord[], macroSource = minuteRecords, evalFromMs = candles[0]!.openTimeMs): PracticalBacktestReport {
     const minutes = Number(timeframeResolution[config.timeframe]), step = minutes * 60_000, pair = researchPair(config.coin);
-    const session = new HistoricalStrategySession(pair, config.strategy, minutes, candles[0]!.openTimeMs, strategyParameters(config));
-    const book = new VirtualFillBook(config, rate, undefined, contract);
-    const from = candles[0]!.openTimeMs, to = candles.at(-1)!.openTimeMs + step;
-    const subCandles = minuteRecords === undefined ? undefined : verifiedCandles(minuteRecords, pair, 60_000, from, to);
-    if (subCandles) {
-      const aggregated = aggregateMinutes(subCandles, minutes, { fromMs: from, toMs: to });
-      if (aggregated.some((c, i) => JSON.stringify(candleIdentity(c)) !== JSON.stringify(candleIdentity(candles[i]!)))) throw new Error('CONFLICTING_CANDLE');
+    const warmupCount = candles.filter(c => c.openTimeMs < evalFromMs).length;
+    const evalCandles = candles.slice(warmupCount);
+    if (!evalCandles.length) throw new Error('INCOMPLETE_CANDLE_HISTORY');
+    const evalStartMs = evalCandles[0]!.openTimeMs;
+    const fromAll = candles[0]!.openTimeMs, to = candles.at(-1)!.openTimeMs + step;
+    const isDelta = isDeltaOfflineStrategyId(config.strategy);
+
+    let subCandlesEval: readonly RestCandleRecord[] | undefined;
+    if (minuteRecords !== undefined) {
+      const minuteRangeStart = minuteRecords.length > 0 && minuteRecords[0]!.openTimeMs <= fromAll ? fromAll : evalStartMs;
+      const verifiedMinutes = verifiedCandles(minuteRecords, pair, 60_000, minuteRangeStart, to);
+      const offset = verifiedMinutes.findIndex(c => c.openTimeMs === evalStartMs);
+      if (offset < 0) throw new Error('INCOMPLETE_CANDLE_HISTORY');
+      subCandlesEval = verifiedMinutes.slice(offset);
+      const aggregated = aggregateMinutes(subCandlesEval, minutes, { fromMs: evalStartMs, toMs: to });
+      if (aggregated.some((c, i) => JSON.stringify(candleIdentity(c)) !== JSON.stringify(candleIdentity(evalCandles[i]!)))) throw new Error('CONFLICTING_CANDLE');
     }
-    const protectionMode = subCandles !== undefined || minutes === 1 ? '1M' as const : 'HTF' as const;
-    const bars = candles.map(c => gateCandle(c, minutes)), atr = wilderAtr(bars);
+
+    const protectionMode = subCandlesEval !== undefined || minutes === 1 ? '1M' as const : 'HTF' as const;
+    const bars = candles.map(c => gateCandle(c, minutes));
+    const atr = isDelta ? deltaAtr(candles.map(c => toDeltaCandle(c, minutes)), 14) : wilderAtr(bars);
+    const macroCandles4h = isDelta
+      ? macroSource && macroSource.length > 0
+        ? buildClosed4hDeltaCandles(macroSource, 1, to)
+        : 240 % minutes === 0
+          ? buildClosed4hDeltaCandles(candles, minutes, to)
+          : []
+      : undefined;
+    const session = new HistoricalStrategySession(pair, config.strategy, minutes, candles[0]!.openTimeMs, strategyParameters(config), macroCandles4h);
+    const book = new VirtualFillBook(config, rate, undefined, contract);
+
     const macro = config.use4hTrend100 || config.use4hTrend200
       ? macroTrendGates(bars, macroSource ? macroSource.filter(c => c.openTimeMs + 60_000 <= to).map(c => gateCandle(c, 1))
         : 240 % minutes === 0 ? bars : [], macroSource ? 1 : 240 % minutes === 0 ? minutes : 1) : null;
     const roundTripCost = roundTripCostFraction(config);
-    let gateRejectedCount = 0, peak = new Decimal(config.capitalInr), maxDrawdown = new Decimal(0);
-    let pending: { decision: StrategyDecision; atr: number | null; allowed: boolean } | null = null;
+    let signals = 0, skippedInPosition = 0, skippedDailyHalt = 0, skippedCostGate = 0, dailyHalts = 0;
+    const filterRejections: Record<string, number> = {};
+    const countRejection = (key: string) => { filterRejections[key] = (filterRejections[key] ?? 0) + 1; };
+    const dailyLimitFraction = config.maxDailyLossPct > 0 ? new Decimal(config.maxDailyLossPct).div(100) : null;
+
+    let peak = new Decimal(config.capitalInr), maxDrawdown = new Decimal(0);
+    let pending: { decision: StrategyDecision; atr: number | null; allowed: boolean; deltaEvent?: DeltaStrategyBarResult } | null = null;
+    let prevRawLong = false, prevRawShort = false;
     const equityCurve: { timestampMs: number; equityInr: number; drawdownPct: number }[] = [];
+    let lastMarkedEquity = new Decimal(config.capitalInr);
     const mark = (timestampMs: number, price: Decimal): void => {
-      const equity = book.mark(price); peak = Decimal.max(peak, equity);
-      const dd = peak.minus(equity).div(peak).times(100); maxDrawdown = Decimal.max(maxDrawdown, dd);
+      const equity = book.mark(price);
+      lastMarkedEquity = equity;
+      peak = Decimal.max(peak, equity);
+      const dd = peak.gt(0) ? peak.minus(equity).div(peak).times(100) : new Decimal(0);
+      maxDrawdown = Decimal.max(maxDrawdown, dd);
       equityCurve.push({ timestampMs, equityInr: numeric(equity), drawdownPct: numeric(dd) });
     };
-    mark(from, candles[0]!.open);
+
+    const evaluateCloseSignal = (i: number, strategyBar: RestCandleRecord) => {
+      const update = session.update(strategyBar, { macroTrend: macro?.[i] ?? null });
+      const decision = update.decision, target = decision?.targetExposure, point = macro?.[i];
+      const deltaEv = update.deltaEvent;
+      if (deltaEv) {
+        const rawLongEdge = deltaEv.rawCondLong && !prevRawLong;
+        const rawShortEdge = deltaEv.rawCondShort && !prevRawShort;
+        prevRawLong = deltaEv.rawCondLong;
+        prevRawShort = deltaEv.rawCondShort;
+        if (i >= warmupCount && ((rawLongEdge && !deltaEv.condLong) || (rawShortEdge && !deltaEv.condShort))) {
+          countRejection('delta_internal_filters');
+        }
+      }
+      const skipExternal = isFuturesEventStrategy(config.strategy);
+      const costOk = skipExternal || costGate(atr[i]!, bars[i]!.close, config.costGateMult, roundTripCost);
+      const macro200Ok = skipExternal || !config.use4hTrend200 || (target === 'LONG' ? point?.long200 : point?.short200) === true;
+      const macro100Ok = skipExternal || !config.use4hTrend100 || (target === 'LONG' ? point?.long100 : point?.short100) === true;
+      const allowed = target === 'LONG' || target === 'SHORT' ? costOk && macro200Ok && macro100Ok : false;
+      if (i >= warmupCount && decision?.status === 'READY' && (target === 'LONG' || target === 'SHORT') && !allowed) {
+        if (!costOk) { skippedCostGate++; countRejection('cost_gate'); }
+        if (!macro200Ok) countRejection('macro_4h_trend_200');
+        if (!macro100Ok) countRejection('macro_4h_trend_100');
+      }
+      return decision ? { decision, atr: atr[i] ?? null, allowed, ...(deltaEv ? { deltaEvent: deltaEv } : {}) } : null;
+    };
+
+    // Warmup prefix: strictly zero entries, fills, PnL, or evaluation diagnostics before evalStartMs.
+    for (let i = 0; i < warmupCount; i++) {
+      this.options.signal?.throwIfAborted();
+      const stepPending = evaluateCloseSignal(i, candles[i]!);
+      if (i === warmupCount - 1) {
+        pending = stepPending;
+      }
+    }
+
+    const matchesExitSignal = (side: 'LONG' | 'SHORT', ev?: DeltaStrategyBarResult): boolean => {
+      if (!ev || !ev.requestsPositionExit) return false;
+      return (side === 'LONG' && ev.exitSignal === 1) || (side === 'SHORT' && ev.exitSignal === -1);
+    };
+
+    mark(evalStartMs, evalCandles[0]!.open);
+    let currentUtcDay = Math.floor(evalStartMs / DAY_MS_UTC);
+    let dayStartEquity = new Decimal(config.capitalInr);
+    let haltedUtcDay: number | null = null;
     let cursor = 0;
-    for (let i = 0; i < candles.length; i++) {
+
+    for (let i = warmupCount; i < candles.length; i++) {
       const strategyBar = candles[i]!, closing = strategyBar.openTimeMs + step;
-      const protection = subCandles ? subCandles.slice(cursor, cursor + minutes) : [strategyBar];
-      if (subCandles) cursor += minutes;
+      const protection = subCandlesEval ? subCandlesEval.slice(cursor, cursor + minutes) : [strategyBar];
+      if (subCandlesEval) cursor += minutes;
       for (let j = 0; j < protection.length; j++) {
-        this.options.signal?.throwIfAborted(); const bar = protection[j]!, duration = subCandles ? 60_000 : step, close = bar.openTimeMs + duration;
+        this.options.signal?.throwIfAborted();
+        const bar = protection[j]!, duration = subCandlesEval ? 60_000 : step, close = bar.openTimeMs + duration;
+        const utcDay = Math.floor(bar.openTimeMs / DAY_MS_UTC);
+        if (utcDay !== currentUtcDay) {
+          currentUtcDay = utcDay;
+          dayStartEquity = lastMarkedEquity;
+        }
         book.settleFunding(bar.open, bar.openTimeMs);
-        if (j === 0 && pending?.allowed && pending.decision.status === 'READY' && pending.decision.targetExposure && pending.decision.targetExposure !== 'FLAT'
-          && !book.state.position) book.entry(pending.decision, bar.open, bar.openTimeMs, undefined, undefined, pending.atr);
+        let enteredThisBar = false;
+        if (j === 0 && pending) {
+          const target = pending.decision.targetExposure;
+          if (config.signalExitTiming === 'NEXT_OPEN') {
+            const pos = book.state.position;
+            if (pos && config.exitOnOppositeSignal && matchesExitSignal(pos.side, pending.deltaEvent)) {
+              book.exit(bar.open, bar.openTimeMs, 'XSIG', true);
+            }
+            if (pending.decision.status === 'READY' && (target === 'LONG' || target === 'SHORT')) {
+              signals++;
+              const curPos = book.state.position;
+              if (curPos) {
+                if (config.exitOnOppositeSignal && target !== curPos.side) {
+                  book.exit(bar.open, bar.openTimeMs, 'TARGET_CHANGE', true);
+                } else {
+                  skippedInPosition++;
+                }
+              } else if (!pending.allowed) {
+                // External filter rejection already recorded at bar close.
+              } else if (haltedUtcDay === utcDay) {
+                skippedDailyHalt++;
+              } else {
+                enteredThisBar = book.entry(pending.decision, bar.open, bar.openTimeMs, undefined, undefined, pending.atr);
+              }
+            } else if (book.state.position && pending.decision.status === 'READY' && target === 'FLAT' && !config.holdSignalOnZero) {
+              book.exit(bar.open, bar.openTimeMs, 'SIGNAL_EXIT', true);
+            }
+          } else {
+            if (pending.decision.status === 'READY' && (target === 'LONG' || target === 'SHORT')) {
+              signals++;
+              if (book.state.position) {
+                skippedInPosition++;
+              } else if (!pending.allowed) {
+                // External filter rejection already recorded at bar close.
+              } else if (haltedUtcDay === utcDay) {
+                skippedDailyHalt++;
+              } else {
+                enteredThisBar = book.entry(pending.decision, bar.open, bar.openTimeMs, undefined, undefined, pending.atr);
+              }
+            }
+          }
+        }
         // HTF-only fallback uses the already known open as the proxy for an interior funding boundary.
-        if (!subCandles) for (let boundary = (Math.floor(bar.openTimeMs / FUNDING_INTERVAL_MS) + 1) * FUNDING_INTERVAL_MS; boundary < close; boundary += FUNDING_INTERVAL_MS) book.settleFunding(bar.open, boundary);
-        const protectedExit = book.protection(bar, close);
+        if (!subCandlesEval) for (let boundary = (Math.floor(bar.openTimeMs / FUNDING_INTERVAL_MS) + 1) * FUNDING_INTERVAL_MS; boundary < close; boundary += FUNDING_INTERVAL_MS) book.settleFunding(bar.open, boundary);
+        const protectedExit = book.protection(bar, close, enteredThisBar);
         if (!protectedExit) book.settleFunding(bar.close, close);
         if (j === protection.length - 1) {
-          const decision = session.update(strategyBar, { macroTrend: macro?.[i] ?? null }).decision, target = decision?.targetExposure, point = macro?.[i];
-          const allowed = target === 'LONG' || target === 'SHORT' ? isFuturesEventStrategy(config.strategy) || costGate(atr[i]!, bars[i]!.close, config.costGateMult, roundTripCost)
-            && (!config.use4hTrend200 || (target === 'LONG' ? point?.long200 : point?.short200) === true)
-            && (!config.use4hTrend100 || (target === 'LONG' ? point?.long100 : point?.short100) === true) : false;
-          if (decision?.status === 'READY' && target && target !== 'FLAT' && !allowed) gateRejectedCount++;
-          pending = decision ? { decision, atr: atr[i] ?? null, allowed } : null;
-          const position = book.state.position;
-          if (position && decision?.status === 'READY' && target && target !== position.side
-            && (target === 'FLAT' ? !config.holdSignalOnZero : config.exitOnOppositeSignal)) {
-            book.exit(strategyBar.close, closing, target === 'FLAT' ? 'SIGNAL_EXIT' : 'TARGET_CHANGE');
+          pending = evaluateCloseSignal(i, strategyBar);
+          if (config.signalExitTiming === 'BAR_CLOSE') {
+            const position = book.state.position;
+            if (position && config.exitOnOppositeSignal && matchesExitSignal(position.side, pending?.deltaEvent)) {
+              book.exit(strategyBar.close, closing, 'XSIG');
+            } else {
+              const target = pending?.decision.targetExposure;
+              if (position && pending?.decision.status === 'READY' && target && target !== position.side
+                && (target === 'FLAT' ? !config.holdSignalOnZero : config.exitOnOppositeSignal)) {
+                book.exit(strategyBar.close, closing, target === 'FLAT' ? 'SIGNAL_EXIT' : 'TARGET_CHANGE');
+              }
+            }
           }
-          if (i === candles.length - 1) book.exit(strategyBar.close, closing, 'END_OF_DATA');
+        }
+        // Backtest MTM daily loss circuit breaker (distinct from M7 live/paper realized daily loss).
+        if (dailyLimitFraction !== null && haltedUtcDay !== utcDay) {
+          const mtmEquity = book.mark(bar.close);
+          if (mtmEquity.lte(dayStartEquity.times(new Decimal(1).minus(dailyLimitFraction)))) {
+            haltedUtcDay = utcDay;
+            dailyHalts++;
+            if (book.state.position !== null) {
+              book.exit(bar.close, close, 'DAILY');
+            }
+          }
+        }
+        if (i === candles.length - 1 && j === protection.length - 1 && book.state.position !== null) {
+          book.exit(strategyBar.close, closing, 'END_OF_DATA');
         }
         mark(close, bar.close);
       }
     }
+
     const trades = book.state.trades;
     const sum = (key: 'grossPnlInr' | 'feeInr' | 'fundingInr' | 'marginUsedInr' | 'marginRoiPct') => trades.reduce((v, t) => v.plus(t[key]), new Decimal(0));
     const winners = trades.filter(t => t.netPnlInr > 0), losers = trades.filter(t => t.netPnlInr < 0);
     const won = winners.reduce((v, t) => v.plus(t.netPnlInr), new Decimal(0)), lost = losers.reduce((v, t) => v.minus(t.netPnlInr), new Decimal(0));
-    const effectiveConfig = { ...config, inrPerUsdt: rate, endTimeMs: candles.at(-1)!.openTimeMs + step };
+    const effectiveConfig = { ...config, inrPerUsdt: rate, endTimeMs: to };
     const totalFundingInr = numeric(sum('fundingInr')), label = fundingLabel(config);
-    return { runId: `bt-${sha256CanonicalJson(JSON.stringify({ version: 4, config: effectiveConfig, contract, candles: candles.map(candleIdentity), minutes: subCandles?.map(candleIdentity), macro })).slice(0, 24)}`,
+    const gateRejectedTotal = Object.values(filterRejections).reduce((acc, n) => acc + n, 0);
+
+    let walkForward: WalkForwardWindowSummary[] | undefined;
+    if (config.walkForwardWindows !== undefined) {
+      const windowsCount = config.walkForwardWindows;
+      const nEval = evalCandles.length;
+      walkForward = [];
+      for (let w = 0; w < windowsCount; w++) {
+        const startIdx = Math.floor((w * nEval) / windowsCount);
+        const endIdx = Math.floor(((w + 1) * nEval) / windowsCount);
+        if (endIdx <= startIdx) continue;
+        const wfCandles = candles.slice(0, warmupCount + endIdx);
+        const wfEvalFrom = evalCandles[startIdx]!.openTimeMs;
+        const wfTo = evalCandles[endIdx - 1]!.openTimeMs + step;
+        const wfMinutes = minuteRecords?.filter(m => m.openTimeMs < wfTo);
+        const wfReport = this.simulate({ ...config, walkForwardWindows: undefined }, wfCandles, rate, contract, wfMinutes, macroSource, wfEvalFrom);
+        walkForward.push({
+          index: w + 1,
+          label: `WF_${w + 1}`,
+          fromMs: wfEvalFrom,
+          toMs: wfTo,
+          fromIso: new Date(wfEvalFrom).toISOString(),
+          toIso: new Date(wfTo).toISOString(),
+          bars: endIdx - startIdx,
+          totalTrades: wfReport.summary.totalTrades,
+          netPnlInr: wfReport.summary.netPnlInr,
+          grossPnlInr: wfReport.summary.grossPnlInr,
+          totalFeesInr: wfReport.summary.totalFeesInr,
+          totalFundingInr: wfReport.summary.totalFundingInr,
+          winRatePct: wfReport.summary.winRatePct,
+          profitFactor: wfReport.summary.profitFactor,
+          maxDrawdownPct: wfReport.summary.maxDrawdownPct,
+          returnPct: numeric(new Decimal(wfReport.summary.netPnlInr).div(config.capitalInr).times(100)),
+        });
+      }
+    }
+
+    return { runId: `bt-${sha256CanonicalJson(JSON.stringify({ version: 5, config: effectiveConfig, contract, evalFromMs: evalStartMs, warmupCount, candles: candles.map(candleIdentity), minutes: subCandlesEval?.map(candleIdentity), macro })).slice(0, 24)}`,
       mode: 'BACKTEST', pair, config: effectiveConfig, completedAtIso: new Date(effectiveConfig.endTimeMs).toISOString(), sizingMode: 'BOUNDED_RESEARCH',
       conversion: { inrPerUsdt: rate, source: config.inrPerUsdt === undefined ? 'CURRENT_PROVIDER_SNAPSHOT' : 'OPERATOR_FIXED' },
       instrument: contract, totalFundingInr, fundingLabel: label, liveLocked: true, protectionMode,
-      diagnostics: { SKIPPED_MIN_NOTIONAL: book.state.diagnostics.skippedMinNotionalCount, INSUFFICIENT_MARGIN: book.state.diagnostics.skippedInsufficientMarginCount },
+      diagnostics: {
+        SKIPPED_MIN_NOTIONAL: book.state.diagnostics.skippedMinNotionalCount,
+        INSUFFICIENT_MARGIN: book.state.diagnostics.skippedInsufficientMarginCount,
+        signals,
+        skippedInPosition,
+        skippedCooldown: book.state.diagnostics.skippedCooldownCount,
+        skippedMargin: book.state.diagnostics.skippedInsufficientMarginCount,
+        skippedDailyHalt,
+        skippedMinNotional: book.state.diagnostics.skippedMinNotionalCount,
+        skippedRiskBudget: book.state.diagnostics.skippedRiskBudgetCount,
+        skippedAtrWarmup: book.state.diagnostics.skippedAtrWarmupCount,
+        skippedCostGate,
+        dailyHalts,
+        dailyBreakerKind: 'BACKTEST_MTM_EQUITY_BREAKER',
+        filterRejections,
+      },
+      unsupportedProviderCapabilities: UNSUPPORTED_PROVIDER_CAPABILITIES,
+      warmup: { warmupBarsLoaded: warmupCount, historyStartMs: fromAll, evaluationStartMs: evalStartMs, evaluationEndMs: to },
+      ...(walkForward ? { walkForward } : {}),
       assumptions: [`Virtual ISOLATED margin at ${config.leverage}x; notional is capped by available margin including entry fees and max order INR. Quantity rounds down to the observed contract lot; provider minimums are enforced.`,
         'Current instrument constraints and fixed INR/USDT conversion are used; historical contract changes and historical FX are not reconstructed. No live M7 admission or trading authority is conferred.',
-        'Closed-candle entries fill at the next open; signal exits fill at the completed candle close after protective checks. Reversals enter at the following open. Half-spread and adverse slippage apply per fill.',
+        `Signal timing: ${config.signalExitTiming}. Closed-candle entries fill at the next open; explicit XSIG exits occur on dedicated exitSignal events. Half-spread and adverse slippage apply per fill unless suppressed by maker_maker fee mode.`,
         'SL/TP are optional gross trading PnL thresholds, before fees and execution costs; INR distance = threshold / (quantity * contract multiplier * fixed FX).',
-        'Conservative exit priority: liquidation, active hard/trailing SL, TP, then strategy exit. A tighter trailing level replaces a looser hard SL. Stop gaps fill at the worse open with stop slippage; TP gaps fill at the target. Intrabar exits are recorded at candle close.',
-        `Protection resolution: ${protectionMode}. Macro gates use retained closed 4h history; missing EMA warmup blocks entries. Gate rejections: ${gateRejectedCount}.`,
-        'ATR distances are frozen from signal-time Wilder ATR14; SL is clamped and R:R uses the original stop. GST is included in fees and reported separately. Breakeven covers fees/GST before funding and adverse slippage.',
+        `Conservative exit priority (${config.slBeforeLiquidation ? 'SL checked before liquidation when tighter' : 'liquidation before active hard/trailing SL'}), TP, then strategy exit. Stop gaps fill at the worse open with stop slippage; TP gaps fill at the target. Intrabar exits are recorded at candle close.`,
+        `Protection resolution: ${protectionMode}. Pre-window warmup bars (${warmupCount}) prime indicators only with strictly zero trades before ${new Date(evalStartMs).toISOString()}. Gate rejections: ${gateRejectedTotal}.`,
+        'ATR distances are frozen from signal-time ATR14; SL is clamped and R:R uses the original stop. GST is included in fees and reported separately. Breakeven covers fees/GST before funding and adverse slippage.',
         'Trailing levels tighten using completed candle extremes and apply from the next candle; no intrabar high/low ordering is inferred.',
         `Liquidation uses the configured ${config.maintenanceMarginRateBps} bps maintenance rate and ${config.liquidationFeeBps} bps liquidation fee. Price loss is capped at isolated initial margin; fees and funding remain separate cashflows. This is a conservative model, not a venue liquidation quote.`,
-        `${label}. Modeled funding settles at 00:00/08:00/16:00 UTC using boundary OHLC as a mark-price proxy, before signal/end exits. Intrabar protective exits occur before a closing funding boundary; entry exactly at a boundary pays from the next boundary.`,
-        'Final exposure closes at end of data. Queue, partial fills and historical funding rates are not reconstructed. LIVE LOCKED.'],
+        `${label}. Modeled funding settles at 00:00/08:00/16:00 UTC using boundary OHLC as a mark-price proxy. Historical 8h funding rates and historical 1m mark triggers remain UNSUPPORTED_PROVIDER_CAPABILITY on CoinDCX public feeds.`,
+        `Backtest MTM daily loss circuit breaker (maxDailyLossPct=${config.maxDailyLossPct}%): checks UTC day-start MTM equity on 1m closes and is strictly distinct from M7 live/paper realized daily loss. Final exposure closes at end of data. LIVE LOCKED.`],
       summary: { netPnlInr: numeric(new Decimal(book.state.cashInr).minus(config.capitalInr)), grossPnlInr: numeric(sum('grossPnlInr')), totalFeesInr: numeric(sum('feeInr')),
         winRatePct: trades.length ? numeric(new Decimal(winners.length).div(trades.length).times(100)) : 0, profitFactor: lost.gt(0) ? numeric(won.div(lost)) : null,
         maxDrawdownPct: numeric(maxDrawdown), totalTrades: trades.length, fundingNote: label === 'Excluded' ? 'Funding excluded' : `Funding ${label.toLowerCase()}`,
@@ -593,6 +932,7 @@ export class PracticalBacktestRunner {
         skippedMinNotionalCount: book.state.diagnostics.skippedMinNotionalCount, avgMarginRoiPct: trades.length ? numeric(sum('marginRoiPct').div(trades.length)) : 0,
         gstInr: numeric(trades.reduce((n, t) => n.plus(t.gstInr ?? 0), new Decimal(0))),
         breakevenExitCount: trades.filter(t => t.exitReason === 'BREAKEVEN').length, ambiguousCandleCount: book.state.diagnostics.ambiguousCandleCount, protectionMode,
-        effectiveLeverage: trades.length ? numeric(trades.reduce((n, t) => n.plus(new Decimal(t.marginUsedInr).times(t.leverage)), new Decimal(0)).div(sum('marginUsedInr'))) : 0 }, equityCurve, candles: candles.map(toChartCandle), trades };
+        effectiveLeverage: trades.length ? numeric(trades.reduce((n, t) => n.plus(new Decimal(t.marginUsedInr).times(t.leverage)), new Decimal(0)).div(sum('marginUsedInr'))) : 0 },
+      equityCurve, candles: evalCandles.map(toChartCandle), trades };
   }
 }
