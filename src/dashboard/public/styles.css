@@ -24,12 +24,43 @@ details{border:1px solid var(--line);border-radius:5px;margin:10px 0;overflow:hi
 
 .futures-preview{display:flex;flex-wrap:wrap;gap:12px 24px;padding:13px 15px;margin-top:14px;border:1px solid #2b6456;background:#102a26;border-radius:6px;font-size:11px}.futures-preview strong{color:var(--teal);margin-left:6px}.futures-preview small{flex-basis:100%;color:var(--muted)}.futures-section h3{color:var(--teal)}
 
-/* Phase 8: 2-Column Research Lab, Collapsible Drawer, Zero-CDN Canvas Chart & Saved Results */
-.research-lab{display:grid;grid-template-columns:minmax(330px,430px) minmax(0,1fr);gap:18px;align-items:start}
+/* Phase 8 + Delta Research Lab 2-Column Setup Rail */
+.research-lab{display:grid;grid-template-columns:minmax(340px,380px) minmax(0,1fr);gap:18px;align-items:start}
 .lab-rail,.lab-main{min-width:0}
-.drawer-toggle{width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:#101a26;border:1px solid #2b3d52;border-radius:6px;padding:10px 13px;text-align:left;color:var(--ink)}
-.drawer-toggle small{color:var(--muted);font-weight:400;white-space:normal}
-.advanced-drawer{margin-top:12px;padding:14px;background:#0e1722;border:1px solid var(--line);border-radius:6px}
+.setup-panel .panel-head{padding:15px 17px 12px;border-bottom:1px solid var(--line)}
+.setup-panel .panel-body{padding:15px 17px 17px}
+.setup-field{margin-bottom:12px}
+.setup-label-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:11px;color:var(--muted)}
+.setup-label-row label{margin:0;color:var(--muted);font-size:11px}
+.setup-links{display:inline-flex;align-items:center;gap:6px}
+.btn-link{background:none;border:0;padding:0;color:#60a5fa;font-size:11px;font-weight:600;cursor:pointer}
+.btn-link:hover{color:#93c5fd;text-decoration:underline;background:none}
+.setup-rule-hint{margin-top:6px;font-size:10px;line-height:1.45;color:#8fa3ba;word-break:break-word}
+.tf-pills{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.tf-pills-secondary{display:flex;gap:5px;margin-top:5px}
+.tf-pill,.risk-pill{background:#111c2a;border:1px solid #263649;color:#9cb0c7;padding:6px 4px;border-radius:5px;font-size:11px;font-weight:600;cursor:pointer;line-height:1.2}
+.tf-pill:hover,.risk-pill:hover{border-color:#3b5675;color:var(--ink)}
+.tf-pill.active,.risk-pill.active{background:#2563eb;border-color:#3b82f6;color:#fff}
+.risk-pills{display:inline-flex;gap:4px}
+.risk-pill{padding:2px 8px;font-size:10px}
+.input-prefix-wrap{position:relative;display:flex;align-items:center}
+.input-prefix{position:absolute;left:10px;color:#8fa3ba;font-size:12px;pointer-events:none}
+.input-prefix-wrap input{padding-left:22px}
+.drawer-toggle{width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;background:#101a26;border:1px solid #2b3d52;border-radius:6px;padding:9px 12px;text-align:left;color:var(--ink);font-size:12px}
+.advanced-drawer{margin-top:10px;padding:12px;background:#0d1622;border:1px solid #253447;border-radius:7px}
+.advanced-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--line)}
+.advanced-drawer-head h3{font-size:12px;font-weight:650;margin:0;color:var(--ink)}
+.advanced-drawer-close{padding:2px 7px;font-size:14px;line-height:1;background:transparent;border-color:transparent;color:var(--muted)}
+.drawer-row2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.drawer-row2 label{display:block;font-size:10px;color:var(--muted)}
+.drawer-row2 input,.drawer-row2 select{margin-top:4px;min-height:32px;padding:6px 8px;font-size:11px}
+.drawer-checks{display:grid;gap:7px;margin:10px 0;padding-top:8px;border-top:1px solid var(--line)}
+.drawer-checks .check-field{font-size:11px;color:#c3d1e0;gap:8px}
+.drawer-footer{display:flex;justify-content:flex-end;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.adv-summary-strip{margin:10px 0 8px;padding:7px 10px;border-radius:5px;background:#0e1722;border:1px solid #223042;font-size:11px;color:#a9bbd0}
+.btn-run-backtest{width:100%;padding:10px 14px;font-size:13px;font-weight:700;background:#2563eb;border-color:#3b82f6;color:#fff;border-radius:6px}
+.btn-run-backtest:hover{background:#1d4ed8;border-color:#60a5fa}
+.setup-foot-note{margin-top:7px;text-align:center;font-size:10px;color:var(--muted)}
 .stale-banner{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;border-color:#8a652e;background:#2f2414;color:#ffd28d}
 .lab-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 12px;border-bottom:1px solid var(--line);padding-bottom:10px}
 .lab-tab{background:#121d2a;border-color:#263649;color:var(--muted);padding:7px 12px;font-size:11px}

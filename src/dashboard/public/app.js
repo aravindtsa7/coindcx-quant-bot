@@ -578,31 +578,47 @@
     return { ...payload, coins, fastPeriods, slowPeriods };
   }
   function updateProtection(selectEl) {
-    const input = selectEl.form.elements.namedItem(selectEl.dataset.protection), enabled = ['PERCENT', 'INR'].includes(selectEl.value);
+    const input = selectEl.form?.elements?.namedItem(selectEl.dataset.protection);
+    if (!input) return;
+    const enabled = ['PERCENT', 'INR', 'ATR', 'RR_MULTIPLE'].includes(selectEl.value);
     input.disabled = !enabled; input.required = enabled;
-    input.max = selectEl.value === 'PERCENT' ? '99.999' : '1000000000';
-    if (enabled && Number(input.value) <= 0) input.value = selectEl.dataset.protection === 'stopLossValue' ? '1' : '2';
+    input.max = selectEl.value === 'PERCENT' ? '99.999' : selectEl.value === 'INR' ? '1000000000' : '100';
+    if (enabled && Number(input.value) <= 0) input.value = selectEl.dataset.protection === 'stopLossValue' ? '2' : '5';
   }
   function applyPreset(form, selection) {
     const preset = S.workspace.savedStrategies.find(p => p.id === selection), strategy = preset?.strategy || selection;
     if (preset) {
-      form.elements.namedItem('timeframe').value = preset.timeframe;
+      if (form.elements.namedItem('timeframe')) form.elements.namedItem('timeframe').value = preset.timeframe;
       for (const [key, value] of Object.entries({ stopLossMode: preset.slMode, stopLossValue: preset.slValue, takeProfitMode: preset.tpMode, takeProfitValue: preset.tpValue })) if (form.elements.namedItem(key)) form.elements.namedItem(key).value = value;
-      for (const [key, value] of Object.entries({ ...U.futuresConfig(preset), maxOrderNotionalInr: preset.maxOrderNotionalInr })) if (value !== undefined && form.elements.namedItem(key)) form.elements.namedItem(key).value = value;
+      for (const [key, value] of Object.entries({ ...U.futuresConfig(preset), maxOrderNotionalInr: preset.maxOrderNotionalInr })) {
+        const inp = form.elements.namedItem(key);
+        if (value !== undefined && inp) {
+          if (inp.type === 'checkbox') inp.checked = Boolean(value);
+          else inp.value = String(value);
+        }
+      }
     }
     if (!preset) for (const [key, value] of Object.entries(U.strategyDefaults(strategy))) {
-      const input = form.elements.namedItem(key); if (input) input.value = String(value);
+      const input = form.elements.namedItem(key);
+      if (input) {
+        if (input.type === 'checkbox') input.checked = Boolean(value);
+        else input.value = String(value);
+      }
     }
-    if (lab) {
-      const grouped = form?.id === 'builder-form' || form?.id === 'backtest-form';
-      form.querySelector('[data-parameters]').innerHTML = lab.renderSchemaParameters(strategy, preset?.parameters || {}, grouped);
-    } else {
-      form.querySelector('[data-parameters]').innerHTML = parameterFields(strategy, preset?.parameters || {});
+    const paramHost = form.querySelector('[data-parameters]');
+    if (paramHost) {
+      if (lab) {
+        const grouped = form?.id === 'builder-form' || form?.id === 'backtest-form';
+        paramHost.innerHTML = lab.renderSchemaParameters(strategy, preset?.parameters || {}, grouped);
+      } else {
+        paramHost.innerHTML = parameterFields(strategy, preset?.parameters || {});
+      }
     }
     const hasGrid = ['ema-trend', 'multi-timeframe-trend'].includes(strategy);
     form.querySelectorAll('[data-grid-input]').forEach(input => { input.disabled = !hasGrid; });
     form.querySelectorAll('[data-protection]').forEach(updateProtection);
     updateFuturesPreview(form);
+    if (lab && lab.syncSetupPreview) lab.syncSetupPreview(form, strategy, preset?.parameters);
   }
   async function perform(button, label, work) {
     if (S.busy) return; S.busy = true; notice(`${label}… Uses real provider data and the shared read budget.`); updateDisabled();
@@ -676,7 +692,7 @@
     if (executionButton) { execution.click(executionButton); return; }
     const labButton = event.target.closest('[data-lab]');
     if (lab && labButton) {
-      const syncActions = new Set(['toggle-advanced', 'tab', 'open-strategy-modal', 'apply-modal-to-backtest', 'load-catalog-backtest', 'close-revisions', 'edit-saved', 'cancel-edit-saved', 'clear-compare', 'rerun-backtest', 'close-paper-deploy']);
+      const syncActions = new Set(['toggle-advanced', 'cancel-advanced', 'apply-advanced', 'select-tf', 'select-risk', 'tab', 'open-strategy-modal', 'new-strategy-modal', 'apply-modal-to-backtest', 'load-catalog-backtest', 'close-revisions', 'edit-saved', 'cancel-edit-saved', 'clear-compare', 'rerun-backtest', 'close-paper-deploy']);
       if (syncActions.has(labButton.dataset.lab)) { void lab.handleClick(labButton); return; }
       void perform(labButton, 'Loading saved workspace item', async () => { await lab.handleClick(labButton); });
       return;

@@ -481,18 +481,19 @@ describe('Phase 8: Offline Candlestick Chart & Unified 2-Column Research Lab UI'
     await request(server.app).get('/strategy-lab.js').expect(200);
   });
 
-  it('has complete EN/TA translations for every new Phase 8 label and renders Tamil in Research Lab', async () => {
-    for (const key of ui.phase8I18nKeys) {
+  it('has complete EN/TA translations for every new Phase 8 & Research Setup label and renders Tamil in Research Lab', async () => {
+    for (const key of [...ui.phase8I18nKeys, ...ui.researchSetupI18nKeys]) {
       const translated = ui.translate(key, 'ta');
       expect(translated, key).toBeTruthy();
       expect(translated, key).not.toBe(key);
     }
 
     const f = createLabVmFixture('ta');
-    await vi.waitFor(() => expect(f.element('#view').innerHTML).toContain('Backtest configuration'));
+    await vi.waitFor(() => expect(f.element('#view').innerHTML).toContain(ui.translate('Backtest setup', 'ta')));
     const markup = f.element('#view').innerHTML;
-    expect(markup).toContain(ui.translate('Search strategies', 'ta'));
-    expect(markup).toContain(ui.translate('Advanced Settings', 'ta'));
+    expect(markup).toContain(ui.translate('Configure your research', 'ta'));
+    expect(markup).toContain(ui.translate('Advanced settings', 'ta'));
+    expect(markup).toContain(ui.translate('Run backtest', 'ta'));
     expect(markup).toContain(ui.translate('Max Daily Loss % · Backtest MTM Daily Breaker', 'ta'));
   });
 
@@ -590,21 +591,78 @@ describe('Phase 8: Offline Candlestick Chart & Unified 2-Column Research Lab UI'
     await vi.waitFor(() => expect(f.element('#view').innerHTML).toContain('research-lab'));
     const initialHtml = f.element('#view').innerHTML;
 
-    // 46 strategies present + inline collapsible drawer (<section hidden>, NOT <dialog>) + disabled capabilities
+    // 46 strategies present + disambiguation + Delta setup rail + inline collapsible drawer + disabled capabilities
     expect(initialHtml).toContain('supertrend_donchian_trend');
     expect(initialHtml).toContain('bb_squeeze_adx@2.0.0-delta');
+    expect(initialHtml).toContain('Supertrend Trend (delta_supertrend)');
+    expect(initialHtml).toContain('SuperTrend (CoinDCX Legacy) (supertrend)');
+    expect(initialHtml).toContain('data-lab="new-strategy-modal"');
+    expect(initialHtml).toContain('data-lab="open-strategy-modal"');
+    expect(initialHtml).toContain('id="strategy-rule-hint"');
+    expect(initialHtml).toContain('id="adv-summary-strip"');
+    expect(initialHtml).toContain('data-lab="select-tf" data-tf="1h"');
+    expect(initialHtml).toContain('data-lab="select-risk" data-risk="2"');
+    expect(initialHtml).toContain('value="50000"');
+    expect(initialHtml).toContain('name="strictRiskLotCap" checked');
+    expect(initialHtml).toContain('name="windowAnchor"');
     expect(initialHtml).toMatch(/<section id="advanced-settings-drawer" class="advanced-drawer" hidden>/);
     expect(initialHtml).not.toMatch(/<dialog[^>]+id="advanced-settings-drawer"/);
     expect(initialHtml).toContain('Historical 8h Funding Feed');
     expect(initialHtml).toContain('Mark-Price 1m Triggers');
     expect(initialHtml).toContain('UNSUPPORTED_PROVIDER_CAPABILITY');
-    expect(initialHtml).toContain('name="triggerSource" disabled');
+    expect(initialHtml).toContain('<select name="triggerSource"><option value="TRADE" selected>trade</option><option value="MARK" disabled');
     expect(initialHtml).toContain('Max Daily Loss % · Backtest MTM Daily Breaker');
 
-    // Toggle inline Advanced Settings drawer cleanly
+    // Mock drawer snapshot inputs & setup form values cleanly before Cancel / Apply tests
+    const levInp = new MockNode() as any;
+    levInp.name = 'leverage';
+    levInp.value = '10';
+    const strictChk = new MockNode() as any;
+    strictChk.name = 'strictRiskLotCap';
+    strictChk.type = 'checkbox';
+    strictChk.checked = true;
+    const tfHidden = new MockNode() as any;
+    tfHidden.name = 'timeframe';
+    tfHidden.value = '1h';
+    const riskInp = new MockNode() as any;
+    riskInp.name = 'riskPerTradePct';
+    riskInp.value = '2';
+    const mockFormValues: Record<string, string> = { leverage: '10', stopLossMode: 'PERCENT', stopLossValue: '2', takeProfitMode: 'PERCENT', takeProfitValue: '5', feeMode: 'maker_maker', trailingAtrMult: '2.5', slippageBps: '0', maxDailyLossPct: '5', windowAnchor: 'LATEST_CANDLE', signalExitTiming: 'NEXT_OPEN', slBeforeLiquidation: 'true', walkForwardWindows: '3', warmupLookbackBars: '' };
+    const backtestFormEl = f.element('#backtest-form') as any;
+    backtestFormEl.values = mockFormValues;
+    backtestFormEl.querySelectorAll = (sel: string) => (sel.includes('input') ? [levInp, strictChk] : []);
+    backtestFormEl.querySelector = () => null;
+    backtestFormEl.elements = { namedItem: (n: string) => ({ leverage: levInp, strictRiskLotCap: strictChk, timeframe: tfHidden, riskPerTradePct: riskInp } as Record<string, any>)[n] || null };
+    (f.element('#advanced-settings-drawer') as any).querySelectorAll = (sel: string) => (sel.includes('input') ? [levInp, strictChk] : []);
+
+    // Toggle inline Advanced Settings drawer cleanly, mutate, Cancel reverts, then re-open & Apply commits
     const toggleBtn = f.clickLab('toggle-advanced');
     expect(f.element('#advanced-settings-drawer').hidden).toBe(false);
     expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+    levInp.value = '15';
+    strictChk.checked = false;
+    f.clickLab('cancel-advanced');
+    expect(levInp.value).toBe('10');
+    expect(strictChk.checked).toBe(true);
+    expect(f.element('#advanced-settings-drawer').hidden).toBe(true);
+
+    // Select TF pill, Risk pill, and Custom Period range toggle
+    f.clickLab('select-tf', { tf: '30m' });
+    expect(tfHidden.value).toBe('30m');
+    f.clickLab('select-risk', { risk: '5' });
+    expect(riskInp.value).toBe('5');
+    f.element('#custom-period-range').hidden = true;
+    mockFormValues.periodPreset = 'custom';
+    f.documentListeners['change']!({ target: { name: 'periodPreset', value: 'custom', form: backtestFormEl, dataset: { labChange: 'period-preset' }, matches: () => false } });
+    expect(f.element('#custom-period-range').hidden).toBe(false);
+
+    // Open & Apply commits updated drawer state and closes drawer
+    f.clickLab('toggle-advanced');
+    levInp.value = '8';
+    mockFormValues.leverage = '8';
+    f.clickLab('apply-advanced');
+    expect(f.element('#advanced-settings-drawer').hidden).toBe(true);
 
     // Submit backtest -> renders inline KPIs, chart host, stale banner (hidden), and all 8 tabs
     f.submitForm('backtest-form', {

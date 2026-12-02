@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Decimal } from '../../../src/core/decimal/decimal';
 import {
@@ -7,7 +10,7 @@ import {
   parseBacktestConfig,
   type BacktestInstrumentSource,
 } from '../../../src/integration/coindcx/live/practical-backtest-runner';
-import { aggregateMinutes } from '../../../src/market-data/historical-minute-archive';
+import { HistoricalMinuteArchive, aggregateMinutes } from '../../../src/market-data/historical-minute-archive';
 import type { RestCandleRecord } from '../../../src/market-data/rest-candle-reader';
 import { listExistingImplementations, listOfflineParityImplementations, type StrategyDecision } from '../../../src/strategies';
 import { parseBacktestArguments } from '../../../scripts/run-backtest';
@@ -473,5 +476,94 @@ describe('Phase 6 Backtest Invariants & Strategy Wiring', () => {
 
     expect(() => parseBacktestArguments(['--params-json', '[1,2,3]'])).toThrow('INVALID_PARAMS_JSON');
     expect(() => parseBacktestArguments(['--trigger-source', 'mark'])).toThrow(/UNSUPPORTED_PROVIDER_CAPABILITY/);
+  });
+
+  it('anchors windowAnchor=LATEST_CANDLE to the archive latest bar and loads contiguous pre-window warmup bars', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cdx-latest-anchor-'));
+    try {
+      const archiveMinutesCount = 2 * 1440; // 2 days of 1m bars = 192 15m bars
+      const minuteRecords = makeBars(archiveMinutesCount, MINUTE_MS, i => 100 + 3 * Math.sin(i / 60), START_UTC);
+      const latestArchiveEnd = START_UTC + archiveMinutesCount * MINUTE_MS;
+      const staleNowMs = latestArchiveEnd + 2 * 86_400_000; // wall clock 2 days ahead of local archive
+      const client = {
+        getCandles: async ({ from, to }: { pair: string; from: number; to: number }) =>
+          minuteRecords.filter(c => c.openTimeMs >= from && c.openTimeMs <= to),
+        getInrFuturesInstrument: async () => fineInstrument,
+      };
+      const archive = new HistoricalMinuteArchive(tmpRoot, () => staleNowMs);
+      await archive.ensureRange(client, PAIR, { fromMs: START_UTC, toMs: latestArchiveEnd });
+
+      const runner = new PracticalBacktestRunner({ client, nowMs: () => staleNowMs, archive });
+      const report = await runner.run({
+        coin: 'SOL',
+        timeframe: '15m',
+        strategy: 'ema_cross',
+        days: 1,
+        windowAnchor: 'LATEST_CANDLE',
+        capitalInr: 10000,
+        maxOrderNotionalInr: 5000,
+        inrPerUsdt: 100,
+        parameters: { fast_ema: 5, slow_ema: 13, trend_ema: 0, rsi_ob: 90, rsi_os: 10 },
+      });
+
+      const expectedEvalStart = latestArchiveEnd - 86_400_000;
+      expect(report.warmup!.evaluationEndMs).toBe(latestArchiveEnd);
+      expect(report.warmup!.evaluationStartMs).toBe(expectedEvalStart);
+      expect(report.warmup!.historyStartMs).toBe(START_UTC);
+      expect(report.warmup!.warmupBarsLoaded).toBe(96);
+      expect(report.candles).toHaveLength(96);
+      expect(report.trades.length).toBeGreaterThan(0);
+      for (const trade of report.trades) {
+        expect(Date.parse(trade.entryTimeIso)).toBeGreaterThanOrEqual(expectedEvalStart);
+        expect(Date.parse(trade.exitTimeIso)).toBeLessThanOrEqual(latestArchiveEnd);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces strictRiskLotCap=true vs false (1-lot floor capped at 5% equity loss) in Delta parity sizing', () => {
+    const wholeLotContract = {
+      quantityIncrement: '1',
+      minQuantity: '1',
+      minNotionalInr: '1',
+      contractMultiplier: '1',
+      tickSize: '0.01',
+    };
+    const baseCfg = {
+      coin: 'SOL',
+      timeframe: '15m',
+      capitalInr: 4250, // 50 USD at 85 INR/USD
+      maxOrderNotionalInr: 50000,
+      leverage: 10,
+      sizingMode: 'RISK_PERCENT',
+      riskPerTradePct: 2, // 1.0 USD budget
+      stopLossMode: 'PERCENT',
+      stopLossValue: 1.5, // ~1.84 USD loss per lot (> 1.0 USD risk budget, <= 2.50 USD = 5% equity cap)
+      feeMode: 'maker_maker',
+      inrPerUsdt: 85,
+      gstRatePct: 18,
+      makerFeeBps: 2,
+      takerFeeBps: 5,
+      marginBufferRatio: 0.95,
+    };
+
+    const strictBook = new VirtualFillBook(parseBacktestConfig({ ...baseCfg, strictRiskLotCap: true }), 85, undefined, wholeLotContract);
+    expect(strictBook.entry(makeDecision('LONG'), new Decimal('120'), START_UTC)).toBe(false);
+    expect(strictBook.state.diagnostics.skippedRiskBudgetCount).toBe(1);
+
+    const floorBook = new VirtualFillBook(parseBacktestConfig({ ...baseCfg, strictRiskLotCap: false }), 85, undefined, wholeLotContract);
+    expect(floorBook.entry(makeDecision('LONG'), new Decimal('120'), START_UTC)).toBe(true);
+    expect(floorBook.state.position?.quantity).toBe('1');
+
+    // Even when strictRiskLotCap=false, losses exceeding 5% of equity must still be rejected
+    const oversizedStopBook = new VirtualFillBook(
+      parseBacktestConfig({ ...baseCfg, strictRiskLotCap: false, stopLossValue: 3.5 }), // ~4.25 USD > 2.50 USD (5% of 50)
+      85,
+      undefined,
+      wholeLotContract,
+    );
+    expect(oversizedStopBook.entry(makeDecision('LONG'), new Decimal('120'), START_UTC)).toBe(false);
+    expect(oversizedStopBook.state.diagnostics.skippedRiskBudgetCount).toBe(1);
   });
 });

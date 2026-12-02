@@ -49,6 +49,7 @@
       chartError: null,
       chartInstance: null,
       modalStrategyId: null,
+      drawerSnapshot: null,
       paperEligibility: {
         loading: false,
         openForSavedId: null,
@@ -182,63 +183,150 @@
         },
       ];
       return `<div class="form-section capability-disabled">
-        <h3>${h(tr('Unsupported Provider Capability'))}</h3>
-        <div class="form-grid two">
-          <label class="capability-field">${h(tr('Historical 8h Funding Feed'))} ${badge('UNSUPPORTED_PROVIDER_CAPABILITY', 'amber')}
+        <div class="setup-label-row">
+          <span>${h(tr('Unsupported Provider Capability'))}</span>
+          ${badge('UNSUPPORTED_PROVIDER_CAPABILITY', 'amber')}
+        </div>
+        <div class="drawer-row2">
+          <label class="capability-field">${h(tr('Historical 8h Funding Feed'))}
             <select name="historicalFundingDisabled" disabled><option>HISTORICAL_8H · Unavailable</option></select>
             <small>${h(list[0]?.summary || '')}</small>
           </label>
-          <label class="capability-field">${h(tr('Mark-Price 1m Triggers'))} ${badge('UNSUPPORTED_PROVIDER_CAPABILITY', 'amber')}
-            <select name="triggerSource" disabled><option value="TRADE">TRADE · Closed OHLC (MARK Unavailable)</option></select>
+          <label class="capability-field">${h(tr('Mark-Price 1m Triggers'))}
+            <select name="fundingModeTriggerNote" disabled><option value="TRADE">TRADE · Closed OHLC (MARK Unavailable)</option></select>
             <small>${h(list[1]?.summary || '')}</small>
           </label>
         </div>
       </div>`;
     }
 
+    function formatStrategyHint(strategyId, params = {}) {
+      const entry = U.catalogById(S.workspace, strategyId);
+      const merged = { ...(entry?.defaults || {}), ...(params || {}) };
+      for (const f of (entry?.parameters || [])) {
+        if (merged[f.key] === undefined && f.defaultValue !== undefined) merged[f.key] = f.defaultValue;
+      }
+      const ruleName = entry?.sourceRuleId || entry?.id || strategyId;
+      const preview = Object.entries(merged)
+        .filter(([k]) => !['timeframeMinutes', 'timeframes'].includes(k))
+        .slice(0, 6)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(', ');
+      return preview ? `${ruleName} · ${preview}` : String(ruleName);
+    }
+
+    function formatAdvSummary(c) {
+      const lev = Number(c.leverage ?? 10);
+      const slMode = c.stopLossMode || 'PERCENT';
+      const tpMode = c.takeProfitMode || 'PERCENT';
+      const slVal = slMode === 'ATR' ? (c.stopLossValue ?? c.slAtrMult ?? 2) : (c.stopLossValue ?? 2);
+      const tpVal = tpMode === 'ATR' ? (c.takeProfitValue ?? c.tpAtrMult ?? 5) : tpMode === 'RR_MULTIPLE' ? (c.takeProfitValue ?? c.tpRrMultiple ?? 5) : (c.takeProfitValue ?? 5);
+      const slLabel = slMode === 'NONE' ? 'No SL' : slMode === 'ATR' ? `${slVal}x ATR SL` : slMode === 'INR' ? `Fixed ₹${slVal} SL` : `Fixed ${slVal}% SL`;
+      const tpLabel = tpMode === 'NONE' ? 'No TP' : tpMode === 'ATR' ? `${tpVal}x ATR TP` : tpMode === 'RR_MULTIPLE' ? `${tpVal}R TP` : tpMode === 'INR' ? `₹${tpVal} TP` : `${tpVal}% TP`;
+      return `${lev}x leverage · ${slLabel} / ${tpLabel} · Fees + GST`;
+    }
+
+    function syncSetupPreview(form, strategyId, overrideParams) {
+      if (!form) return;
+      const v = formValues(form);
+      const sid = strategyId || (C.selectedKernel ? C.selectedKernel(v) : (v.selection || v.strategy || 'delta_supertrend'));
+      const hint = $('#strategy-rule-hint') || form.querySelector?.('#strategy-rule-hint');
+      if (hint) {
+        const params = overrideParams || U.parametersForStrategy(sid, v.timeframe || '1h', v, S.workspace);
+        hint.textContent = formatStrategyHint(sid, params);
+      }
+      const summaryEl = $('#adv-summary-strip') || form.querySelector?.('#adv-summary-strip');
+      if (summaryEl) {
+        summaryEl.textContent = formatAdvSummary({
+          leverage: v.leverage,
+          stopLossMode: v.stopLossMode,
+          stopLossValue: v.stopLossValue,
+          takeProfitMode: v.takeProfitMode,
+          takeProfitValue: v.takeProfitValue,
+        });
+      }
+    }
+
     function renderAdvancedDrawer(c) {
-      const f = U.futuresConfig({ gstRatePct: 18, breakevenAt1R: false, ...U.strategyDefaults(c.strategy), ...c });
+      const f = U.futuresConfig({ gstRatePct: 18, breakevenAt1R: false, leverage: 10, ...U.strategyDefaults(c.strategy), ...c });
       const adv = { ...U.advancedDefaults, ...c };
-      return `<div class="form-section">
+      const slMode = c.stopLossMode || 'PERCENT';
+      const tpMode = c.takeProfitMode || 'PERCENT';
+      const slVal = slMode === 'ATR' ? (c.stopLossValue ?? c.slAtrMult ?? 2) : (c.stopLossValue ?? 2);
+      const tpVal = tpMode === 'ATR' ? (c.takeProfitValue ?? c.tpAtrMult ?? 5) : tpMode === 'RR_MULTIPLE' ? (c.takeProfitValue ?? c.tpRrMultiple ?? 5) : (c.takeProfitValue ?? 5);
+      const trailEnabled = c.trailingStopEnabled !== undefined ? Boolean(c.trailingStopEnabled) : Number(f.trailingAtrMult || 0) > 0;
+      const trailMult = Number(c.trailingAtrMult || 0) > 0 ? c.trailingAtrMult : 2.5;
+      const costGateOn = c.costGateEnabled !== undefined ? Boolean(c.costGateEnabled) : Number(c.costGateMult || 0) > 0;
+      const strictCapOn = c.strictRiskLotCap !== undefined ? Boolean(c.strictRiskLotCap) : true;
+      const slipVal = String(Math.round(Number(c.slippageBps ?? 0)));
+
+      return `<div class="setup-field">
         <button type="button" class="drawer-toggle" data-lab="toggle-advanced" aria-expanded="${L.advancedOpen}" aria-controls="advanced-settings-drawer">
-          <span>${h(tr('Advanced Settings'))}</span>
-          <small class="mono">${L.advancedOpen ? '▾ Hide' : '▸ Fee Mode · GST · MTM Breaker · Warmup · Walk-Forward · Margin & Funding'}</small>
+          <span>&#8250; ${h(tr('Advanced settings'))}</span>
+          <small class="mono">${L.advancedOpen ? '▾' : '▸'}</small>
         </button>
         <section id="advanced-settings-drawer" class="advanced-drawer" ${L.advancedOpen ? '' : 'hidden'}>
-          <div class="form-section">
-            <h3>Explicit Execution Costs &amp; Fee Mode</h3>
-            <div class="form-grid two">
-              ${select(tr('Fee Mode'), 'feeMode', [['', 'Default · Fill Liquidity bps'], ['taker', 'taker (entry & exit)'], ['taker_maker_tp', 'taker_maker_tp (maker TP)'], ['maker', 'maker (taker stop)'], ['maker_maker', 'maker_maker (0 slip/spread)']], adv.feeMode || '')}
-              ${select('Fill liquidity', 'fillLiquidity', ['TAKER', 'MAKER'], c.fillLiquidity || 'TAKER')}
-              ${field('Taker fee bps', 'takerFeeBps', c.takerFeeBps ?? 5, 'number', 'min="0" max="100" step="any" required')}
-              ${field('Maker fee bps', 'makerFeeBps', c.makerFeeBps ?? 2, 'number', 'min="0" max="100" step="any" required')}
-              ${field('Market slippage bps', 'slippageBps', c.slippageBps ?? 2, 'number', 'min="0" max="100" step="any" required')}
-              ${field('Spread bps', 'spreadBps', c.spreadBps ?? 1, 'number', 'min="0" max="100" step="any" required')}
-              ${field('Stop slippage bps', 'stopSlippageBps', c.stopSlippageBps ?? 5, 'number', 'min="0" max="100" step="any" required')}
-              ${select('Margin Mode', 'marginMode', ['ISOLATED'], 'ISOLATED')}
+          <div class="advanced-drawer-head">
+            <h3>${h(tr('Leverage, exits & filters'))}</h3>
+            <button type="button" class="advanced-drawer-close" data-lab="cancel-advanced" aria-label="Cancel and collapse advanced settings">&times;</button>
+          </div>
+          <div class="drawer-row2">
+            <label>Leverage (1–20x)<input name="leverage" type="number" min="1" max="20" step="1" value="${h(f.leverage)}" data-futures-input></label>
+            <label>${h(tr('Daily loss stop %'))}<input name="maxDailyLossPct" type="number" min="0" max="99.9" step="0.5" value="${h(adv.maxDailyLossPct ?? 5)}" title="${h(tr('Max Daily Loss % · Backtest MTM Daily Breaker'))}"></label>
+          </div>
+          <div class="drawer-row2">
+            <label>${h(tr('Stop Loss Type'))}<select name="stopLossMode" data-protection="stopLossValue">${options([['PERCENT', 'Fixed %'], ['ATR', 'ATR Multiple'], ['INR', 'Fixed ₹'], ['NONE', 'None']], slMode)}</select></label>
+            <label>${h(tr('SL Value'))}<input name="stopLossValue" type="number" value="${h(slVal)}" min="0.1" max="1000" step="any" ${slMode === 'NONE' ? 'disabled' : ''}></label>
+          </div>
+          <div class="drawer-row2">
+            <label>${h(tr('Take Profit Type'))}<select name="takeProfitMode" data-protection="takeProfitValue">${options([['PERCENT', 'Fixed %'], ['ATR', 'ATR Multiple'], ['RR_MULTIPLE', 'R:R Multiple'], ['INR', 'Fixed ₹'], ['NONE', 'None']], tpMode)}</select></label>
+            <label>${h(tr('TP Value'))}<input name="takeProfitValue" type="number" value="${h(tpVal)}" min="0.1" max="1000" step="any" ${tpMode === 'NONE' ? 'disabled' : ''}></label>
+          </div>
+          <div class="drawer-row2">
+            <label class="check-field" style="align-self:end;padding-bottom:6px"><input type="checkbox" name="trailingStopEnabled" ${trailEnabled ? 'checked' : ''} data-lab-change="toggle-trail"> ${h(tr('Trailing Stop'))}</label>
+            <label>${h(tr('Trail ATR Mult'))}<input name="trailingAtrMult" type="number" min="0" max="100" step="0.5" value="${h(trailMult)}" ${trailEnabled ? '' : 'disabled'}></label>
+          </div>
+          <div class="drawer-row2">
+            <label>${h(tr('Slippage (bps)'))}<select name="slippageBps">${options([['0', '0 bps'], ['2', '2 bps'], ['5', '5 bps'], ['10', '10 bps'], ['15', '15 bps']], slipVal)}</select></label>
+            <label>${h(tr('Fee Mode'))}<select name="feeMode">${options([['maker_maker', 'Maker Entry + Maker TP'], ['taker_maker_tp', 'Taker Entry + Maker TP'], ['taker', 'Taker Both'], ['maker', 'Maker Both']], adv.feeMode || 'maker_maker')}</select></label>
+          </div>
+          <div class="drawer-row2">
+            <label>${h(tr('Window anchor'))}<select name="windowAnchor" data-lab-change="window-anchor">${options([['LATEST_CANDLE', tr('Latest candle')], ['CUSTOM_RANGE', tr('Custom range')]], adv.windowAnchor || 'LATEST_CANDLE')}</select></label>
+            <label>${h(tr('SL/TP trigger'))}<select name="triggerSource"><option value="TRADE" selected>trade</option><option value="MARK" disabled>mark — Unsupported on CoinDCX (UNSUPPORTED_PROVIDER_CAPABILITY)</option></select></label>
+          </div>
+          <div class="drawer-checks">
+            <label class="check-field"><input type="checkbox" name="use4hTrend200" ${f.use4hTrend200 ? 'checked' : ''}> ${h(tr('4h EMA(50/200) trend filter'))}</label>
+            <label class="check-field"><input type="checkbox" name="costGateEnabled" ${costGateOn ? 'checked' : ''}> ${h(tr('Raw ATR ≥ 2× cost gate'))}</label>
+            <label class="check-field"><input type="checkbox" name="strictRiskLotCap" ${strictCapOn ? 'checked' : ''}> ${h(tr('Strict risk lot cap'))}</label>
+            <label class="check-field"><input type="checkbox" name="breakevenAt1R" ${f.breakevenAt1R ? 'checked' : ''}> ${h(tr('Breakeven at 1R'))}</label>
+          </div>
+          <details>
+            <summary>${h(tr('Max Daily Loss % · Backtest MTM Daily Breaker'))} · Timing &amp; Funding</summary>
+            <div class="details-body">
+              <div class="drawer-row2">
+                <label>${h(tr('Signal Exit Timing'))}<select name="signalExitTiming">${options([['NEXT_OPEN', 'NEXT_OPEN (Delta Parity)'], ['BAR_CLOSE', 'BAR_CLOSE']], adv.signalExitTiming || 'NEXT_OPEN')}</select></label>
+                <label>${h(tr('SL Before Liquidation'))}<select name="slBeforeLiquidation">${options([['true', 'On (SL Tighter Than Liq)'], ['false', 'Off (Conservative Liq First)']], String(adv.slBeforeLiquidation !== false))}</select></label>
+                <label>${h(tr('Warmup Lookback Bars'))}<input name="warmupLookbackBars" type="number" min="0" max="5000" step="1" value="${h(adv.warmupLookbackBars ?? '')}" placeholder="Auto"></label>
+                <label>${h(tr('Walk-Forward Windows'))}<input name="walkForwardWindows" type="number" min="2" max="12" step="1" value="${h(adv.walkForwardWindows ?? 3)}"></label>
+                <label>Funding Model<select name="fundingMode" data-futures-input>${options([['EXCLUDED', 'Excluded'], ['MODELED_FIXED_BPS', 'Modeled 8h Rate (bps)']], f.fundingMode)}</select></label>
+                <label>Modeled 8h Rate (bps)<input name="fundingRateBpsPer8h" type="number" min="-100" max="100" step="any" value="${h(f.fundingRateBpsPer8h)}" ${f.fundingMode === 'EXCLUDED' ? 'disabled' : ''}></label>
+              </div>
+              <input type="hidden" name="makerFeeBps" value="${h(c.makerFeeBps ?? 2)}">
+              <input type="hidden" name="takerFeeBps" value="${h(c.takerFeeBps ?? 5)}">
+              <input type="hidden" name="gstRatePct" value="18">
+              ${f.trailingStopPct ? `<input type="hidden" name="trailingStopPct" value="${h(f.trailingStopPct)}">` : ''}
+              ${f.trailingActivationPct ? `<input type="hidden" name="trailingActivationPct" value="${h(f.trailingActivationPct)}">` : ''}
+              ${f.marginMode ? `<input type="hidden" name="marginMode" value="${h(f.marginMode)}">` : ''}
+              ${f.maintenanceMarginRateBps ? `<input type="hidden" name="maintenanceMarginRateBps" value="${h(f.maintenanceMarginRateBps)}">` : ''}
+              ${f.liquidationFeeBps ? `<input type="hidden" name="liquidationFeeBps" value="${h(f.liquidationFeeBps)}">` : ''}
+              ${c.maxOrderNotionalInr ? `<input type="hidden" name="maxOrderNotionalInr" value="${h(c.maxOrderNotionalInr)}">` : ''}
             </div>
-          </div>
-          <div class="form-section">
-            <h3>Engine Timing, Warmup &amp; Backtest Risk Controls</h3>
-            <div class="form-grid two">
-              ${field(tr('Max Daily Loss % · Backtest MTM Daily Breaker'), 'maxDailyLossPct', adv.maxDailyLossPct ?? 0, 'number', 'min="0" max="99.9" step="any"')}
-              ${field(tr('Warmup Lookback Bars'), 'warmupLookbackBars', adv.warmupLookbackBars ?? '', 'number', 'min="0" max="5000" step="1" placeholder="Auto / 0"')}
-              ${select(tr('Signal Exit Timing'), 'signalExitTiming', [['BAR_CLOSE', 'BAR_CLOSE (Default)'], ['NEXT_OPEN', 'NEXT_OPEN (Include XSIG)']], adv.signalExitTiming || 'BAR_CLOSE')}
-              ${select(tr('SL Before Liquidation'), 'slBeforeLiquidation', [['false', 'Off (Conservative Liq First)'], ['true', 'On (SL Tighter Than Liq)']], String(Boolean(adv.slBeforeLiquidation)))}
-              ${field(tr('Walk-Forward Windows'), 'walkForwardWindows', adv.walkForwardWindows ?? '', 'number', 'min="2" max="12" step="1" placeholder="Off (2–12 windows)"')}
-              ${field('Maintenance Margin (bps)', 'maintenanceMarginRateBps', f.maintenanceMarginRateBps, 'number', 'min="0" max="1000" step="any" required data-futures-input')}
-              ${field('Liquidation Fee (bps)', 'liquidationFeeBps', f.liquidationFeeBps, 'number', 'min="0" max="1000" step="any" required')}
-            </div>
-            <p class="small muted">Backtest MTM Daily Breaker checks UTC day-start MTM equity and is strictly distinct from M7 live/paper realized daily loss.</p>
-          </div>
-          <div class="futures-section">
-            <h3>Futures Margin &amp; Leverage</h3>
-            <div class="futures-preview" data-futures-preview>${C.marginPreview ? C.marginPreview(U.futuresPreview({ ...f, maxOrderNotionalInr: c.maxOrderNotionalInr })) : ''}</div>
-          </div>
-          ${engineFields(f)}
-          <div class="form-section"><h3>Trailing Stop-Loss</h3><div class="form-grid two">${field('Trailing SL %', 'trailingStopPct', f.trailingStopPct, 'number', 'min="0" max="99.999" step="any" required')}${field('Activation %', 'trailingActivationPct', f.trailingActivationPct, 'number', 'min="0" max="1000" step="any" required')}</div><p class="small muted">Zero trail disables it. Closed-candle extremes tighten the stop for the following candle.</p></div>
-          <div class="form-section"><h3>Perpetual Funding Model</h3><div class="form-grid two">${select('Funding', 'fundingMode', [['EXCLUDED', 'Excluded'], ['MODELED_FIXED_BPS', 'Modeled 8h Rate (bps)']], f.fundingMode, 'data-futures-input')}${field('Modeled 8h Rate (bps)', 'fundingRateBpsPer8h', f.fundingRateBpsPer8h, 'number', `min="-100" max="100" step="any" ${f.fundingMode === 'EXCLUDED' ? 'disabled' : 'required'}`)}</div><p class="small muted">Fixed rate at 00:00, 08:00 and 16:00 UTC. Positive: longs pay, shorts receive. Historical funding and mark prices are not reconstructed. LIVE LOCKED.</p></div>
+          </details>
           ${renderUnsupportedCapabilitiesBlock(S.report?.unsupportedProviderCapabilities)}
+          <div class="drawer-footer">
+            <button type="button" data-lab="cancel-advanced">${h(tr('Cancel'))}</button>
+            <button type="button" class="primary" data-lab="apply-advanced">${h(tr('Apply settings'))}</button>
+          </div>
         </section>
       </div>`;
     }
@@ -557,71 +645,115 @@
 
     function renderBacktest() {
       const defaults = U.preferences(S.workspace);
+      const defaultStrategy = U.catalogById(S.workspace, 'delta_supertrend') ? 'delta_supertrend' : 'ema-trend';
+      const draft = S.backtestDraft || {};
+      const strategyId = draft.strategy || defaultStrategy;
+      const entry = U.catalogById(S.workspace, strategyId);
+      const rawSettings = S.workspace?.settings || {};
+      const defaultSlVal = rawSettings.defaultSlPct != null ? Number(rawSettings.defaultSlPct) : (U.advancedDefaults.stopLossValue ?? 2);
+      const defaultTpVal = rawSettings.defaultTpPct != null ? Number(rawSettings.defaultTpPct) : (U.advancedDefaults.takeProfitValue ?? 5);
       const c = {
-        coin: S.coin,
-        strategy: 'ema-trend',
-        timeframe: S.timeframe,
-        bars: 300,
-        capitalInr: defaults.defaultEquityInr,
-        maxOrderNotionalInr: defaults.defaultMaxOrderNotionalInr,
-        ...U.protectionDefaults(S.workspace),
         ...U.advancedDefaults,
-        takerFeeBps: 5,
-        makerFeeBps: 2,
-        slippageBps: 2,
-        spreadBps: 1,
-        stopSlippageBps: 5,
-        ...(S.backtestDraft || {}),
+        coin: S.coin,
+        strategy: strategyId,
+        timeframe: draft.timeframe || (entry?.defaultTimeframeMinutes === 60 ? '1h' : '1h') || S.timeframe || '1h',
+        periodPreset: draft.periodPreset || (draft.fromDate && draft.toDate && !draft.days ? 'custom' : String(draft.days || '180')),
+        fromDate: draft.fromDate || new Date(Date.now() - 180 * 86_400_000).toISOString().slice(0, 10),
+        toDate: draft.toDate || new Date().toISOString().slice(0, 10),
+        capitalInr: draft.capitalInr ?? (defaults.defaultEquityInr === 5000 ? 50000 : defaults.defaultEquityInr) ?? 50000,
+        riskPerTradePct: draft.riskPerTradePct ?? 2,
+        leverage: draft.leverage ?? 10,
+        stopLossMode: draft.stopLossMode || 'PERCENT',
+        stopLossValue: draft.stopLossValue ?? defaultSlVal,
+        takeProfitMode: draft.takeProfitMode || 'PERCENT',
+        takeProfitValue: draft.takeProfitValue ?? defaultTpVal,
+        slippageBps: draft.slippageBps ?? 0,
+        ...draft,
       };
-      const activeSelection = c.selection || c.strategy || 'ema-trend';
-      const resolvedEntry = U.catalogById(S.workspace, c.strategy);
-      const tfValid = isValidTimeframeForStrategy(resolvedEntry, c.timeframe);
+      const activeSelection = c.selection || c.strategy || defaultStrategy;
+      const customDatesVisible = c.periodPreset === 'custom' || c.windowAnchor === 'CUSTOM_RANGE';
+      const primaryTfs = ['1m', '5m', '15m', '30m', '45m', '1h', '4h'];
+      const secondaryTfs = ['3m', '2h'];
+      const riskQuick = [1, 2, 5];
 
-      const leftForm = panel('Backtest configuration', `<form id="backtest-form">
-        <div class="form-section" style="margin-top:0;padding-top:0;border-top:0">
-          <div class="toolbar" style="justify-content:space-between">
-            <h3>Futures starter presets</h3>
-            <button type="button" data-lab="open-strategy-modal">${h(tr('Open Strategy Lab'))}</button>
+      const leftForm = panel(tr('Backtest setup'), `<form id="backtest-form">
+        <div class="setup-field">
+          <div class="setup-label-row"><label for="setup-coin-select">Coin</label></div>
+          <select id="setup-coin-select" name="coin">${options(coinOptions.map(x => [x, `${x}/USDT`]), c.coin)}</select>
+        </div>
+
+        <div class="setup-field">
+          <div class="setup-label-row">
+            <label for="setup-strategy-select">${h(tr('Strategy'))}</label>
+            <div class="setup-links">
+              <button type="button" class="btn-link" data-lab="new-strategy-modal">${h(tr('+ New'))}</button>
+              <span class="muted">·</span>
+              <button type="button" class="btn-link" data-lab="open-strategy-modal">${h(tr('Edit Strategy'))}</button>
+            </div>
           </div>
-          <div class="chips">${U.starterPresets.map((p, i) => `<button type="button" data-action="starter-preset" data-index="${i}">${h(p.label)}</button>`).join('')}</div>
-          <p class="small muted">Closed-candle transition signals · Hold on neutral · Breakeven at 1R · 18% GST</p>
+          <input name="strategyFilter" type="search" value="${h(L.backtestSearch)}" placeholder="Filter 46 catalog templates…" data-lab-input="backtest-strat-filter" style="margin-bottom:6px">
+          <select id="setup-strategy-select" name="selection" data-preset-select>${renderCatalogSelectOptions(activeSelection, L.backtestSearch, L.backtestCategory)}</select>
+          <div id="strategy-rule-hint" class="setup-rule-hint mono">${h(formatStrategyHint(c.strategy, c.parameters))}</div>
+          <div class="hidden" data-parameters>${renderSchemaParameters(c.strategy, c.parameters, false)}</div>
         </div>
-        <div class="form-section">
-          <h3>${h(tr('Strategy'))} &amp; Universe</h3>
-          <div class="form-grid two">
-            ${field(tr('Search strategies'), 'strategyFilter', L.backtestSearch, 'search', 'placeholder="Filter 46 catalog templates…" data-lab-input="backtest-strat-filter"')}
-            ${select('Category', 'strategyCategory', catalogCategories().map(cat => [cat, cat === 'ALL' ? tr('All categories') : tr(cat)]), L.backtestCategory, 'data-lab-change="backtest-strat-cat"')}
+
+        <div class="setup-field">
+          <div class="setup-label-row"><span>Timeframe</span></div>
+          <div class="tf-pills" role="radiogroup" aria-label="Timeframe">
+            ${primaryTfs.map(tf => `<button type="button" class="tf-pill ${c.timeframe === tf ? 'active' : ''}" data-lab="select-tf" data-tf="${tf}" role="radio" aria-checked="${c.timeframe === tf}">${tf}</button>`).join('')}
           </div>
-          <div class="form-grid two" style="margin-top:12px">
-            <label class="full">Saved strategy / kernel
-              <select name="selection" data-preset-select>${renderCatalogSelectOptions(activeSelection, L.backtestSearch, L.backtestCategory)}</select>
-            </label>
-            ${select('Coin', 'coin', coinOptions, c.coin)}
-            ${select('Timeframe', 'timeframe', timeOptions, c.timeframe)}
-            ${!tfValid ? '<p class="small amber-text full">Selected timeframe is outside the strategy recommended timeframe list.</p>' : ''}
-            ${backtestWindowFields(c)}
-            ${field('Virtual capital ₹', 'capitalInr', c.capitalInr, 'number', 'min="1" required')}
-            ${field('Max order notional ₹', 'maxOrderNotionalInr', c.maxOrderNotionalInr, 'number', 'min="1" required')}
-            ${select('Leverage', 'leverage', Array.from({ length: 20 }, (_, i) => [i + 1, `${i + 1}x`]), c.leverage ?? 3, 'data-futures-input')}
+          <div class="tf-pills-secondary">
+            ${secondaryTfs.map(tf => `<button type="button" class="tf-pill ${c.timeframe === tf ? 'active' : ''}" data-lab="select-tf" data-tf="${tf}" role="radio" aria-checked="${c.timeframe === tf}">${tf}</button>`).join('')}
+          </div>
+          <input type="hidden" name="timeframe" value="${h(c.timeframe)}">
+        </div>
+
+        <div class="setup-field">
+          <div class="setup-label-row"><label for="setup-period-select">${h(tr('Period'))}</label></div>
+          <select id="setup-period-select" name="periodPreset" data-lab-change="period-preset">${options([
+            ['7', '7 days'],
+            ['14', '14 days'],
+            ['30', '30 days'],
+            ['60', '60 days'],
+            ['90', '90 days'],
+            ['180', '180 days'],
+            ['365', '365 days'],
+            ['custom', tr('Custom range')],
+          ], c.periodPreset)}</select>
+          <div id="custom-period-range" class="drawer-row2" style="margin-top:8px" ${customDatesVisible ? '' : 'hidden'}>
+            <label>Start (UTC)<input name="fromDate" type="date" value="${h(c.fromDate)}"></label>
+            <label>End (UTC)<input name="toDate" type="date" value="${h(c.toDate)}"></label>
           </div>
         </div>
-        <div class="form-section">
-          <h3>Kernel parameters</h3>
-          <div class="form-grid" data-parameters>${renderSchemaParameters(c.strategy, c.parameters, true)}</div>
+
+        <div class="setup-field">
+          <div class="setup-label-row"><label for="setup-capital-input">${h(tr('Capital (₹)'))}</label></div>
+          <div class="input-prefix-wrap">
+            <span class="input-prefix">₹</span>
+            <input id="setup-capital-input" name="capitalInr" type="number" min="100" max="1000000000" step="any" value="${h(c.capitalInr)}" required>
+          </div>
         </div>
-        <div class="form-section">
-          <h3>Stop loss &amp; take profit</h3>
-          ${protectionFields(c, true)}
+
+        <div class="setup-field">
+          <div class="setup-label-row">
+            <label for="setup-risk-input">${h(tr('Risk per trade (%)'))}</label>
+            <div class="risk-pills">
+              ${riskQuick.map(pctVal => `<button type="button" class="risk-pill ${Number(c.riskPerTradePct) === pctVal ? 'active' : ''}" data-lab="select-risk" data-risk="${pctVal}">${pctVal}%</button>`).join('')}
+            </div>
+          </div>
+          <input id="setup-risk-input" name="riskPerTradePct" type="number" min="0.1" max="100" step="0.1" value="${h(c.riskPerTradePct)}" required>
         </div>
+
         ${renderAdvancedDrawer(c)}
-        <div class="form-actions">
-          <button type="submit" class="primary">${h(tr('Run historical backtest'))} →</button>
-          <p>Explicit funding model · PAPER · no promotion</p>
-        </div>
-      </form>`, 'Local 1m archive first; bounded CoinDCX reads for missing minutes', badge('LIVE LOCKED', 'amber'));
 
+        <div id="adv-summary-strip" class="adv-summary-strip">${h(formatAdvSummary(c))}</div>
+        <button type="submit" class="btn-run-backtest">&#9654; ${h(tr('Run backtest'))}</button>
+        <p class="setup-foot-note">&#9432; ${h(tr('Research only · No orders placed'))}</p>
+      </form>`, tr('Configure your research'), badge('LIVE LOCKED', 'amber'));
+
+      const enhancedRail = leftForm.replace('<section class="panel">', '<section class="panel setup-panel">');
       return `<div class="research-lab">
-        <aside class="lab-rail">${leftForm}</aside>
+        <aside class="lab-rail">${enhancedRail}</aside>
         <div class="lab-main">${renderRightWorkspace()}</div>
       </div>`;
     }
@@ -818,38 +950,125 @@
 
     function buildBacktestPayload(form) {
       const v = formValues(form);
-      const strategy = C.selectedKernel ? C.selectedKernel(v) : (v.selection || v.strategy || 'ema-trend');
+      const strategy = C.selectedKernel ? C.selectedKernel(v) : (v.selection || v.strategy || 'delta_supertrend');
+      const entry = U.catalogById(S.workspace, strategy);
+      const isDelta = entry?.sourceProject === 'delta-futures-bot';
       const adv = U.advancedConfig(v);
-      const fut = U.futuresConfig({ ...U.strategyDefaults(strategy), ...v });
+      const fut = U.futuresConfig({ gstRatePct: 18, ...U.strategyDefaults(strategy), ...v });
+      const capitalInr = Number(v.capitalInr || 50000);
+      const leverage = Math.min(20, Math.max(1, Number(fut.leverage || v.leverage || 10)));
+      const stopLossMode = v.stopLossMode || 'PERCENT';
+      const takeProfitMode = v.takeProfitMode || 'PERCENT';
+      const rawSlVal = Number(v.stopLossValue ?? 0);
+      const rawTpVal = Number(v.takeProfitValue ?? 0);
+
+      if (v.lookbackMode) {
+        const legacyPayload = {
+          coin: v.coin || S.coin,
+          strategy,
+          timeframe: v.timeframe,
+          bars: Number(v.bars || 300),
+          capitalInr,
+          maxOrderNotionalInr: Number(v.maxOrderNotionalInr || 1_000_000),
+          parameters: U.parametersForStrategy(strategy, v.timeframe, v, S.workspace),
+          ...fut,
+          leverage,
+          maxDailyLossPct: adv.maxDailyLossPct,
+          signalExitTiming: adv.signalExitTiming,
+          slBeforeLiquidation: adv.slBeforeLiquidation,
+          stopLossMode,
+          stopLossValue: ['PERCENT', 'INR'].includes(stopLossMode) ? rawSlVal : 0,
+          takeProfitMode,
+          takeProfitValue: ['PERCENT', 'INR'].includes(takeProfitMode) ? rawTpVal : 0,
+          takerFeeBps: Number(v.takerFeeBps ?? 5),
+          spreadBps: Number(v.spreadBps ?? 1),
+          stopSlippageBps: Number(v.stopSlippageBps ?? 5),
+        };
+        if (adv.feeMode) legacyPayload.feeMode = adv.feeMode;
+        if (adv.warmupLookbackBars !== undefined) legacyPayload.warmupLookbackBars = adv.warmupLookbackBars;
+        if (adv.walkForwardWindows !== undefined) legacyPayload.walkForwardWindows = adv.walkForwardWindows;
+        for (const key of ['makerFeeBps', 'slippageBps']) if (v[key] !== undefined) legacyPayload[key] = Number(v[key]);
+        if (v.fillLiquidity) legacyPayload.fillLiquidity = v.fillLiquidity;
+        if (form.id === 'backtest-form') {
+          legacyPayload.fromDate = v.fromDate;
+          legacyPayload.toDate = v.toDate;
+          if (v.lookbackMode === 'DAYS') legacyPayload.days = Number(v.days);
+        }
+        return legacyPayload;
+      }
+
+      const trailingOn = form.elements?.namedItem('trailingStopEnabled')
+        ? Boolean(form.elements.namedItem('trailingStopEnabled').checked)
+        : [true, 'true', 'on', '1'].includes(v.trailingStopEnabled);
+      const use4hOn = form.elements?.namedItem('use4hTrend200')
+        ? Boolean(form.elements.namedItem('use4hTrend200').checked)
+        : [true, 'true', 'on', '1'].includes(v.use4hTrend200);
+      const costGateOn = form.elements?.namedItem('costGateEnabled')
+        ? Boolean(form.elements.namedItem('costGateEnabled').checked)
+        : [true, 'true', 'on', '1'].includes(v.costGateEnabled);
+      const strictCapOn = form.elements?.namedItem('strictRiskLotCap')
+        ? Boolean(form.elements.namedItem('strictRiskLotCap').checked)
+        : (v.strictRiskLotCap === undefined ? true : [true, 'true', 'on', '1'].includes(v.strictRiskLotCap));
+      const beOn = form.elements?.namedItem('breakevenAt1R')
+        ? Boolean(form.elements.namedItem('breakevenAt1R').checked)
+        : [true, 'true', 'on', '1'].includes(v.breakevenAt1R);
+
+      const slipBps = Number(v.slippageBps ?? 0);
+      const maxOrderNotionalInr = v.maxOrderNotionalInr !== undefined && v.maxOrderNotionalInr !== ''
+        ? Number(v.maxOrderNotionalInr)
+        : Math.min(1_000_000_000, Math.max(capitalInr * leverage * 2, 1_000_000));
+
       const payload = {
         coin: v.coin || S.coin,
         strategy,
-        timeframe: v.timeframe,
+        timeframe: v.timeframe || '1h',
         bars: Number(v.bars || 300),
-        capitalInr: Number(v.capitalInr),
-        maxOrderNotionalInr: Number(v.maxOrderNotionalInr),
-        parameters: U.parametersForStrategy(strategy, v.timeframe, v, S.workspace),
+        capitalInr,
+        maxOrderNotionalInr,
+        parameters: U.parametersForStrategy(strategy, v.timeframe || '1h', v, S.workspace),
         ...fut,
+        leverage,
+        sizingMode: 'RISK_PERCENT',
+        riskPerTradePct: Number(v.riskPerTradePct ?? fut.riskPerTradePct ?? 2),
+        strictRiskLotCap: strictCapOn,
+        marginBufferRatio: 0.95,
+        gstRatePct: Number(v.gstRatePct ?? 18),
+        cooldownBars: v.cooldownBars !== undefined && v.cooldownBars !== '' ? Number(v.cooldownBars) : 1,
+        holdSignalOnZero: isDelta || entry?.origin === 'COINDCX_FUTURES_EVENT' ? true : Boolean(fut.holdSignalOnZero),
+        exitOnOppositeSignal: v.exitOnOppositeSignal !== undefined
+          ? [true, 'true', 'on', '1'].includes(v.exitOnOppositeSignal)
+          : Boolean(entry?.kernelIdentity?.supportsExitSignal),
         maxDailyLossPct: adv.maxDailyLossPct,
-        signalExitTiming: adv.signalExitTiming,
-        slBeforeLiquidation: adv.slBeforeLiquidation,
-        stopLossMode: v.stopLossMode,
-        stopLossValue: ['PERCENT', 'INR'].includes(v.stopLossMode) ? Number(v.stopLossValue) : 0,
-        takeProfitMode: v.takeProfitMode,
-        takeProfitValue: ['PERCENT', 'INR'].includes(v.takeProfitMode) ? Number(v.takeProfitValue) : 0,
-        takerFeeBps: Number(v.takerFeeBps),
-        spreadBps: Number(v.spreadBps),
-        stopSlippageBps: Number(v.stopSlippageBps),
+        signalExitTiming: adv.signalExitTiming || 'NEXT_OPEN',
+        slBeforeLiquidation: adv.slBeforeLiquidation !== false,
+        breakevenAt1R: beOn,
+        trailingAtrMult: trailingOn ? Number(v.trailingAtrMult ?? 2.5) : 0,
+        use4hTrend200: use4hOn,
+        costGateMult: costGateOn ? 2 : 0,
+        stopLossMode,
+        stopLossValue: ['PERCENT', 'INR'].includes(stopLossMode) ? rawSlVal : 0,
+        slAtrMult: stopLossMode === 'ATR' ? Math.max(0.01, rawSlVal) : Number(fut.slAtrMult ?? 2),
+        takeProfitMode,
+        takeProfitValue: ['PERCENT', 'INR'].includes(takeProfitMode) ? rawTpVal : 0,
+        tpAtrMult: takeProfitMode === 'ATR' ? Math.max(0.01, rawTpVal) : Number(fut.tpAtrMult ?? 3),
+        tpRrMultiple: takeProfitMode === 'RR_MULTIPLE' ? Math.max(0.01, rawTpVal) : Number(fut.tpRrMultiple ?? 2),
+        makerFeeBps: Number(v.makerFeeBps ?? 2),
+        takerFeeBps: Number(v.takerFeeBps ?? 5),
+        slippageBps: slipBps,
+        stopSlippageBps: slipBps,
+        spreadBps: 0,
+        feeMode: adv.feeMode || 'maker_maker',
+        walkForwardWindows: adv.walkForwardWindows ?? 3,
       };
-      if (adv.feeMode) payload.feeMode = adv.feeMode;
       if (adv.warmupLookbackBars !== undefined) payload.warmupLookbackBars = adv.warmupLookbackBars;
-      if (adv.walkForwardWindows !== undefined) payload.walkForwardWindows = adv.walkForwardWindows;
-      for (const key of ['makerFeeBps', 'slippageBps']) if (v[key] !== undefined) payload[key] = Number(v[key]);
-      if (v.fillLiquidity) payload.fillLiquidity = v.fillLiquidity;
-      if (form.id === 'backtest-form' && v.lookbackMode) {
+      const customPeriod = v.periodPreset === 'custom' || v.windowAnchor === 'CUSTOM_RANGE';
+      payload.windowAnchor = customPeriod ? 'CUSTOM_RANGE' : 'LATEST_CANDLE';
+      if (customPeriod) {
+        if (!v.fromDate || !v.toDate) throw new Error('Pick custom UTC start and end dates.');
         payload.fromDate = v.fromDate;
         payload.toDate = v.toDate;
-        if (v.lookbackMode === 'DAYS') payload.days = Number(v.days);
+      } else if (v.periodPreset || v.days) {
+        payload.days = Number(v.periodPreset || v.days);
       }
       return payload;
     }
@@ -940,8 +1159,119 @@
       if (actionName === 'toggle-advanced') {
         L.advancedOpen = !L.advancedOpen;
         const drawer = $('#advanced-settings-drawer');
+        if (L.advancedOpen && drawer) {
+          const fromDrawer = drawer.querySelectorAll ? [...drawer.querySelectorAll('input, select')] : [];
+          const controls = fromDrawer.length ? fromDrawer : ($('#backtest-form')?.querySelectorAll ? [...$('#backtest-form').querySelectorAll('input, select')] : []);
+          L.drawerSnapshot = {
+            controls: controls.map(inp => ({ inp, name: inp.name, value: inp.value, checked: Boolean(inp.checked), disabled: Boolean(inp.disabled) })),
+            staleBefore: L.stalePreview,
+          };
+        }
         if (drawer) drawer.hidden = !L.advancedOpen;
         el.setAttribute('aria-expanded', String(L.advancedOpen));
+        return true;
+      }
+      if (actionName === 'cancel-advanced') {
+        const drawer = $('#advanced-settings-drawer');
+        if (L.drawerSnapshot?.controls) {
+          for (const snap of L.drawerSnapshot.controls) {
+            snap.inp.value = snap.value;
+            snap.inp.checked = snap.checked;
+            snap.inp.disabled = snap.disabled;
+          }
+        }
+        L.advancedOpen = false;
+        if (drawer) drawer.hidden = true;
+        const toggle = $('[data-lab="toggle-advanced"]');
+        toggle?.setAttribute?.('aria-expanded', 'false');
+        const form = $('#backtest-form');
+        syncSetupPreview(form);
+        if (L.drawerSnapshot && !L.drawerSnapshot.staleBefore) {
+          L.stalePreview = false;
+          const banner = $('#stale-preview-banner');
+          if (banner) banner.hidden = true;
+        }
+        L.drawerSnapshot = null;
+        return true;
+      }
+      if (actionName === 'apply-advanced') {
+        const form = $('#backtest-form');
+        const drawer = $('#advanced-settings-drawer');
+        L.advancedOpen = false;
+        if (drawer) drawer.hidden = true;
+        const toggle = $('[data-lab="toggle-advanced"]');
+        toggle?.setAttribute?.('aria-expanded', 'false');
+        if (form) {
+          const v = formValues(form);
+          S.backtestDraft = {
+            ...(S.backtestDraft || {}),
+            leverage: Number(v.leverage ?? 10),
+            maxDailyLossPct: Number(v.maxDailyLossPct ?? 5),
+            stopLossMode: v.stopLossMode,
+            stopLossValue: Number(v.stopLossValue ?? 2),
+            takeProfitMode: v.takeProfitMode,
+            takeProfitValue: Number(v.takeProfitValue ?? 5),
+            trailingStopEnabled: Boolean(form.elements?.namedItem('trailingStopEnabled')?.checked ?? [true, 'true', 'on', '1'].includes(v.trailingStopEnabled)),
+            trailingAtrMult: Number(v.trailingAtrMult ?? 2.5),
+            slippageBps: Number(v.slippageBps ?? 0),
+            feeMode: v.feeMode || 'maker_maker',
+            windowAnchor: v.windowAnchor || 'LATEST_CANDLE',
+            use4hTrend200: Boolean(form.elements?.namedItem('use4hTrend200')?.checked ?? [true, 'true', 'on', '1'].includes(v.use4hTrend200)),
+            costGateEnabled: Boolean(form.elements?.namedItem('costGateEnabled')?.checked ?? [true, 'true', 'on', '1'].includes(v.costGateEnabled)),
+            strictRiskLotCap: Boolean(form.elements?.namedItem('strictRiskLotCap')?.checked ?? true),
+            breakevenAt1R: Boolean(form.elements?.namedItem('breakevenAt1R')?.checked),
+            signalExitTiming: v.signalExitTiming || 'NEXT_OPEN',
+            slBeforeLiquidation: v.slBeforeLiquidation !== 'false',
+            warmupLookbackBars: v.warmupLookbackBars,
+            walkForwardWindows: v.walkForwardWindows,
+          };
+          syncSetupPreview(form);
+        }
+        L.drawerSnapshot = null;
+        if (S.report) {
+          L.stalePreview = true;
+          const banner = $('#stale-preview-banner');
+          if (banner) banner.hidden = false;
+        }
+        return true;
+      }
+      if (actionName === 'select-tf') {
+        const tf = el.dataset.tf;
+        const form = $('#backtest-form');
+        const inp = form?.elements?.namedItem('timeframe');
+        if (inp) inp.value = tf;
+        form?.querySelectorAll?.('[data-lab="select-tf"]')?.forEach?.((btn) => {
+          const active = btn.dataset?.tf === tf;
+          btn.classList?.toggle?.('active', active);
+          btn.setAttribute?.('aria-checked', String(active));
+        });
+        S.backtestDraft = { ...(S.backtestDraft || {}), timeframe: tf };
+        if (S.report) {
+          L.stalePreview = true;
+          const banner = $('#stale-preview-banner');
+          if (banner) banner.hidden = false;
+        }
+        return true;
+      }
+      if (actionName === 'select-risk') {
+        const pctVal = Number(el.dataset.risk);
+        const form = $('#backtest-form');
+        const inp = form?.elements?.namedItem('riskPerTradePct');
+        if (inp) inp.value = String(pctVal);
+        form?.querySelectorAll?.('[data-lab="select-risk"]')?.forEach?.((btn) => {
+          btn.classList?.toggle?.('active', Number(btn.dataset?.risk) === pctVal);
+        });
+        S.backtestDraft = { ...(S.backtestDraft || {}), riskPerTradePct: pctVal };
+        if (S.report) {
+          L.stalePreview = true;
+          const banner = $('#stale-preview-banner');
+          if (banner) banner.hidden = false;
+        }
+        return true;
+      }
+      if (actionName === 'new-strategy-modal') {
+        S.backtestDraft = { ...(S.backtestDraft || {}), parameters: {} };
+        openStrategyLabModal(L.modalStrategyId || $('#backtest-form')?.elements?.namedItem('selection')?.value || 'delta_supertrend');
         return true;
       }
       if (actionName === 'tab') {
@@ -956,7 +1286,8 @@
         return true;
       }
       if (actionName === 'open-strategy-modal') {
-        openStrategyLabModal(L.modalStrategyId || S.backtestDraft?.strategy || 'ema-trend');
+        const selectedSid = $('#backtest-form')?.elements?.namedItem('selection')?.value;
+        openStrategyLabModal(selectedSid || L.modalStrategyId || S.backtestDraft?.strategy || 'delta_supertrend');
         return true;
       }
       if (actionName === 'apply-modal-to-backtest') {
@@ -1177,6 +1508,20 @@
       }
       const key = el.dataset?.labChange;
       if (!key) return false;
+      if (key === 'period-preset' || key === 'window-anchor') {
+        const form = el.form || $('#backtest-form');
+        const v = form ? formValues(form) : {};
+        const showCustom = v.periodPreset === 'custom' || v.windowAnchor === 'CUSTOM_RANGE';
+        const customRangeEl = $('#custom-period-range') || form?.querySelector?.('#custom-period-range');
+        if (customRangeEl) customRangeEl.hidden = !showCustom;
+        return true;
+      }
+      if (key === 'toggle-trail') {
+        const form = el.form || $('#backtest-form');
+        const trailInput = form?.elements?.namedItem('trailingAtrMult');
+        if (trailInput) trailInput.disabled = !el.checked;
+        return true;
+      }
       if (key === 'backtest-strat-cat') L.backtestCategory = el.value;
       else if (key === 'strat-cat') L.strategyCategory = el.value;
       else if (key === 'strat-origin') L.strategyOrigin = el.value;
@@ -1341,6 +1686,7 @@
       loadSavedBacktestsList,
       onBacktestComplete,
       renderUnsupportedCapabilitiesBlock,
+      syncSetupPreview,
     };
   }
 

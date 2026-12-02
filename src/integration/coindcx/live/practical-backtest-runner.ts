@@ -89,6 +89,9 @@ export const backtestConfigSchema = z.object({
   takeProfitMode: z.enum(['NONE', 'PERCENT', 'INR', 'ATR', 'RR_MULTIPLE']).default('NONE'),
   takeProfitValue: z.number().finite().nonnegative().max(1_000_000_000).default(0),
   fillLiquidity: z.enum(['MAKER', 'TAKER']).default('TAKER'),
+  strictRiskLotCap: z.boolean().optional(),
+  marginBufferRatio: z.number().finite().gt(0).lte(1).optional(),
+  windowAnchor: z.enum(['LATEST_CANDLE', 'CUSTOM_RANGE']).optional(),
   inrPerUsdt: z.number().finite().positive().max(10000).optional(),
   endTimeMs: z.number().int().positive().max(8_640_000_000_000_000).optional(),
 }).strict();
@@ -345,7 +348,7 @@ export interface VirtualBookState { cashInr: string; position: VirtualPosition |
   nextEntryTimeMs: number;
   diagnostics: { skippedMinNotionalCount: number; skippedInsufficientMarginCount: number;
     ambiguousCandleCount: number; skippedAtrWarmupCount: number; skippedCooldownCount: number; skippedRiskBudgetCount: number } }
-export function protectivePrices(config: PracticalBacktestConfig, entry: Decimal, notionalInr: Decimal, side: 'LONG' | 'SHORT', signalAtr?: number | null) {
+export function protectivePrices(config: PracticalBacktestConfig, entry: Decimal, notionalInr: Decimal, side: 'LONG' | 'SHORT', signalAtr?: number | null, tickSize?: string) {
   const stopDistance = config.stopLossMode === 'NONE' ? null : config.stopLossMode === 'ATR'
     ? Decimal.min(Decimal.max(new Decimal(signalAtr ?? 0).times(config.slAtrMult), entry.times(config.slMinPct).div(100)), entry.times(config.slMaxPct).div(100))
     : config.stopLossMode === 'PERCENT' ? entry.times(config.stopLossValue).div(100) : entry.times(config.stopLossValue).div(notionalInr);
@@ -353,9 +356,14 @@ export function protectivePrices(config: PracticalBacktestConfig, entry: Decimal
   const targetDistance = config.takeProfitMode === 'NONE' ? null : config.takeProfitMode === 'ATR' ? new Decimal(signalAtr!).times(config.tpAtrMult)
     : config.takeProfitMode === 'RR_MULTIPLE' ? stopDistance!.times(config.tpRrMultiple)
     : config.takeProfitMode === 'PERCENT' ? entry.times(config.takeProfitValue).div(100) : entry.times(config.takeProfitValue).div(notionalInr);
+  const deltaParity = config.strictRiskLotCap !== undefined || config.marginBufferRatio !== undefined;
   const price = (distance: Decimal | null, stop: boolean): string | null => {
     if (distance === null) return null;
-    const result = entry.plus(distance.times((side === 'LONG') === stop ? -1 : 1));
+    let result = entry.plus(distance.times((side === 'LONG') === stop ? -1 : 1));
+    if (deltaParity && tickSize) {
+      const tick = new Decimal(tickSize);
+      if (tick.gt(0)) result = result.div(tick).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).times(tick);
+    }
     if (!result.gt(0)) throw new Error('INVALID_PROTECTIVE_DISTANCE');
     return result.toFixed();
   };
@@ -402,29 +410,69 @@ export class VirtualFillBook {
     if (!cash.gt(0)) { this.state.diagnostics.skippedInsufficientMarginCount++; return false; }
     const allocation = Decimal.min(this.config.maxOrderNotionalInr, cash.div(new Decimal(1).div(leverage).plus(entryFeeRate)));
     const contractMultiplier = multiplier ?? this.contract?.contractMultiplier ?? '1', unit = price.times(contractMultiplier).times(this.inrPerUsdt);
-    let desired = approvedQuantity === undefined ? allocation.div(unit) : new Decimal(approvedQuantity);
-    let constrainedByRiskBudget = false;
-    if (this.config.sizingMode === 'RISK_PERCENT') {
-      const riskBudget = cash.times(this.config.riskPerTradePct).div(100);
-      const model = protectivePrices(this.config, price, allocation, side, signalAtr);
-      const distance = price.minus(model.stopPrice!).abs(), stop = new Decimal(model.stopPrice!);
-      const adverseStop = this.fillPrice(stop, side === 'LONG' ? -1 : 1, true);
-      const perUnitCosts = price.times(entryFeeRate).plus(adverseStop.times(stopExitFeeRate))
-        .plus(price.minus(rawPrice).abs()).plus(stop.minus(adverseStop).abs())
-        .times(contractMultiplier).times(this.inrPerUsdt);
-      const availableRisk = this.config.stopLossMode === 'INR' ? riskBudget.minus(this.config.stopLossValue) : riskBudget;
-      const loss = this.config.stopLossMode === 'INR' ? perUnitCosts : distance.times(contractMultiplier).times(this.inrPerUsdt).plus(perUnitCosts);
-      if (!availableRisk.gt(0)) { this.state.diagnostics.skippedRiskBudgetCount++; return false; }
-      const riskQuantity = loss.gt(0) ? availableRisk.div(loss) : allocation.div(unit);
-      if (riskQuantity.lt(desired)) constrainedByRiskBudget = true;
-      desired = Decimal.min(desired, allocation.div(unit), riskQuantity);
-    }
-    const lot = new Decimal(this.contract?.quantityIncrement ?? '0.000000000000000001');
-    const quantity = desired.div(lot).floor().times(lot), notional = quantity.times(unit);
-    if (!quantity.gt(0) || quantity.lt(this.contract?.minQuantity ?? 0) || notional.lt(this.contract?.minNotionalInr ?? 0)) {
-      if (constrainedByRiskBudget) this.state.diagnostics.skippedRiskBudgetCount++;
-      this.state.diagnostics.skippedMinNotionalCount++;
-      return false;
+    const deltaParity = this.config.strictRiskLotCap !== undefined || this.config.marginBufferRatio !== undefined;
+    const lot = new Decimal(this.contract?.quantityIncrement ?? (deltaParity ? '1' : '0.000000000000000001'));
+    let quantity: Decimal;
+    let notional: Decimal;
+    if (deltaParity && approvedQuantity === undefined) {
+      const model = protectivePrices(this.config, price, allocation, side, signalAtr, this.contract?.tickSize);
+      const stop = model.stopPrice ? new Decimal(model.stopPrice) : price;
+      const slippageFrac = new Decimal(this.config.slippageBps).div(10000);
+      const lossPerUnitUsdt = model.stopPrice
+        ? price.minus(stop).abs().plus(price.times(entryFeeRate)).plus(stop.times(stopExitFeeRate)).plus(price.plus(stop).times(slippageFrac))
+        : price.times(entryFeeRate.plus(stopExitFeeRate));
+      const lossPerLotInr = lossPerUnitUsdt.times(contractMultiplier).times(this.inrPerUsdt).times(lot);
+      const marginBuffer = new Decimal(this.config.marginBufferRatio ?? 0.95);
+      const marginPerLotInr = unit.div(leverage).plus(unit.times(entryFeeRate.plus(stopExitFeeRate))).times(lot);
+      const marginCapLots = marginPerLotInr.gt(0) ? Math.max(0, cash.times(marginBuffer).div(marginPerLotInr).floor().toNumber()) : 0;
+      let riskLots = marginCapLots;
+      if (this.config.sizingMode === 'RISK_PERCENT') {
+        const availableRisk = this.config.stopLossMode === 'INR'
+          ? cash.times(this.config.riskPerTradePct).div(100).minus(this.config.stopLossValue)
+          : cash.times(this.config.riskPerTradePct).div(100);
+        if (!availableRisk.gt(0)) { this.state.diagnostics.skippedRiskBudgetCount++; return false; }
+        riskLots = lossPerLotInr.gt(0) ? Math.max(0, availableRisk.div(lossPerLotInr).floor().toNumber()) : marginCapLots;
+      }
+      let lots = Math.min(riskLots, marginCapLots);
+      if (this.config.strictRiskLotCap === false && riskLots === 0 && marginCapLots >= 1 && lossPerLotInr.lte(cash.times(0.05))) {
+        lots = 1;
+      }
+      if (lots < 1) {
+        if (riskLots === 0 && marginCapLots >= 1) this.state.diagnostics.skippedRiskBudgetCount++;
+        else this.state.diagnostics.skippedInsufficientMarginCount++;
+        return false;
+      }
+      quantity = lot.times(lots);
+      notional = quantity.times(unit);
+      if (quantity.lt(this.contract?.minQuantity ?? 0) || notional.lt(this.contract?.minNotionalInr ?? 0)) {
+        this.state.diagnostics.skippedMinNotionalCount++;
+        return false;
+      }
+    } else {
+      let desired = approvedQuantity === undefined ? allocation.div(unit) : new Decimal(approvedQuantity);
+      let constrainedByRiskBudget = false;
+      if (this.config.sizingMode === 'RISK_PERCENT') {
+        const riskBudget = cash.times(this.config.riskPerTradePct).div(100);
+        const model = protectivePrices(this.config, price, allocation, side, signalAtr);
+        const distance = price.minus(model.stopPrice!).abs(), stop = new Decimal(model.stopPrice!);
+        const adverseStop = this.fillPrice(stop, side === 'LONG' ? -1 : 1, true);
+        const perUnitCosts = price.times(entryFeeRate).plus(adverseStop.times(stopExitFeeRate))
+          .plus(price.minus(rawPrice).abs()).plus(stop.minus(adverseStop).abs())
+          .times(contractMultiplier).times(this.inrPerUsdt);
+        const availableRisk = this.config.stopLossMode === 'INR' ? riskBudget.minus(this.config.stopLossValue) : riskBudget;
+        const loss = this.config.stopLossMode === 'INR' ? perUnitCosts : distance.times(contractMultiplier).times(this.inrPerUsdt).plus(perUnitCosts);
+        if (!availableRisk.gt(0)) { this.state.diagnostics.skippedRiskBudgetCount++; return false; }
+        const riskQuantity = loss.gt(0) ? availableRisk.div(loss) : allocation.div(unit);
+        if (riskQuantity.lt(desired)) constrainedByRiskBudget = true;
+        desired = Decimal.min(desired, allocation.div(unit), riskQuantity);
+      }
+      quantity = desired.div(lot).floor().times(lot);
+      notional = quantity.times(unit);
+      if (!quantity.gt(0) || quantity.lt(this.contract?.minQuantity ?? 0) || notional.lt(this.contract?.minNotionalInr ?? 0)) {
+        if (constrainedByRiskBudget) this.state.diagnostics.skippedRiskBudgetCount++;
+        this.state.diagnostics.skippedMinNotionalCount++;
+        return false;
+      }
     }
     const initialMargin = notional.div(leverage), fee = notional.times(entryFeeRate);
     if (notional.gt(this.config.maxOrderNotionalInr) || initialMargin.plus(fee).gt(cash)) {
@@ -432,11 +480,11 @@ export class VirtualFillBook {
     }
     const distance = new Decimal(1).div(leverage).minus(new Decimal(this.config.maintenanceMarginRateBps).div(10000));
     const liquidation = price.times(new Decimal(1).plus(distance.times(side === 'LONG' ? -1 : 1)));
-    const protection = protectivePrices(this.config, price, notional, side, signalAtr);
+    const protection = protectivePrices(this.config, price, notional, side, signalAtr, this.contract?.tickSize);
     const originalSlDistance = protection.stopPrice === null ? null : price.minus(protection.stopPrice).abs().toFixed();
     const initialTrails = [this.config.trailingStopPct > 0 ? price.times(this.config.trailingStopPct).div(100) : null,
       this.config.trailingAtrMult > 0 ? new Decimal(signalAtr!).times(this.config.trailingAtrMult) : null].filter((v): v is Decimal => v !== null);
-    const trail = initialTrails.length && this.config.trailingActivationPct === 0
+    const trail = !deltaParity && initialTrails.length && this.config.trailingActivationPct === 0
       ? price.plus(Decimal.min(...initialTrails).times(side === 'LONG' ? -1 : 1)).toFixed() : null;
     const gst = fee.times(this.config.gstRatePct).div(100 + this.config.gstRatePct);
     const events: PracticalTradeEvent[] = [
@@ -543,7 +591,12 @@ export class VirtualFillBook {
     const distances = [this.config.trailingStopPct > 0 ? peak.times(this.config.trailingStopPct).div(100) : null,
       this.config.trailingAtrMult > 0 && p.signalAtrPrice !== null ? new Decimal(p.signalAtrPrice).times(this.config.trailingAtrMult) : null].filter((v): v is Decimal => v !== null);
     if (distances.length && profitPct.gte(this.config.trailingActivationPct)) {
-      const candidate = peak.plus(Decimal.min(...distances).times(p.side === 'LONG' ? -1 : 1));
+      let candidate = peak.plus(Decimal.min(...distances).times(p.side === 'LONG' ? -1 : 1));
+      const deltaParity = this.config.strictRiskLotCap !== undefined || this.config.marginBufferRatio !== undefined;
+      if (deltaParity && this.contract?.tickSize) {
+        const tick = new Decimal(this.contract.tickSize);
+        if (tick.gt(0)) candidate = candidate.div(tick).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).times(tick);
+      }
       if (candidate.gt(0) && (trail === null || (p.side === 'LONG' ? candidate.gt(trail) : candidate.lt(trail)))) {
         p.trailingStopPrice = candidate.toFixed();
         p.events.push({ type: 'TRAILING_STOP_UPDATED', timestampMs: closeTimeMs, details: { peakFavorablePrice: peak.toFixed(), trailingStopPrice: candidate.toFixed(), effectiveFromMs: closeTimeMs } });
@@ -587,9 +640,20 @@ export class PracticalBacktestRunner {
     const config = parseBacktestConfig(input), now = (this.options.nowMs ?? Date.now)(), endTimeMs = config.endTimeMs ?? now;
     if (endTimeMs > now) throw new Error('FUTURE_HISTORY_REFUSED');
     const interval = Number(timeframeResolution[config.timeframe]) * 60_000, pair = researchPair(config.coin);
+    const archive = this.options.archive ?? new HistoricalMinuteArchive(this.options.archiveRoot ?? path.resolve('.local'), this.options.nowMs ?? Date.now);
+    const isDelta = isDeltaOfflineStrategyId(config.strategy);
+    const gates = config.use4hTrend100 || config.use4hTrend200 || isDelta;
     const ranged = config.days !== undefined || config.fromDate !== undefined || config.toDate !== undefined || config.fromMs !== undefined || config.toMs !== undefined;
-    const end = Math.floor(endTimeMs / interval) * interval;
-    const window = ranged ? resolveHistoryWindow(config, now) : { fromMs: end - config.bars * interval, toMs: end };
+    const cached = ranged || config.windowAnchor !== undefined || this.options.archive || this.options.archiveRoot || gates ? await archive.read(pair) : [];
+    let end = Math.floor(endTimeMs / interval) * interval;
+    let window = ranged ? resolveHistoryWindow(config, now) : { fromMs: end - config.bars * interval, toMs: end };
+    if (config.windowAnchor === 'LATEST_CANDLE' && config.days !== undefined && config.fromMs === undefined && config.toMs === undefined && config.fromDate === undefined && config.toDate === undefined && cached.length > 0) {
+      const latestArchiveEnd = Math.floor((cached.at(-1)!.openTimeMs + 60_000) / interval) * interval;
+      if (latestArchiveEnd > config.days * DAY_MS_UTC) {
+        end = Math.min(end, latestArchiveEnd);
+        window = { fromMs: end - config.days * DAY_MS_UTC, toMs: end };
+      }
+    }
     let loadFromMs = window.fromMs;
     if (config.historyStartMs !== undefined) {
       const aligned = Math.floor(config.historyStartMs / interval) * interval;
@@ -597,13 +661,26 @@ export class PracticalBacktestRunner {
       loadFromMs = aligned;
     } else if (config.warmupLookbackBars !== undefined && config.warmupLookbackBars > 0) {
       loadFromMs = window.fromMs - config.warmupLookbackBars * interval;
+    } else if (config.windowAnchor !== undefined && cached.length > 0) {
+      const targetWarmupMs = Math.max(250 * interval, 220 * 240 * 60_000);
+      const minAllowedStart = window.fromMs - targetWarmupMs;
+      let cursorIdx = cached.findIndex(c => c.openTimeMs >= window.fromMs);
+      if (cursorIdx < 0) cursorIdx = cached.length;
+      let prevOpen = window.fromMs;
+      let earliestContiguous = window.fromMs;
+      for (let i = cursorIdx - 1; i >= 0; i--) {
+        const barOpen = cached[i]!.openTimeMs;
+        if (barOpen !== prevOpen - 60_000 || barOpen < minAllowedStart) break;
+        prevOpen = barOpen;
+        earliestContiguous = barOpen;
+      }
+      const alignedWarmup = Math.ceil(earliestContiguous / interval) * interval;
+      if (alignedWarmup < window.fromMs) {
+        loadFromMs = alignedWarmup;
+      }
     }
     const loadWindow = { fromMs: loadFromMs, toMs: window.toMs };
     const totalLoadBars = Math.round((loadWindow.toMs - loadWindow.fromMs) / interval);
-    const archive = this.options.archive ?? new HistoricalMinuteArchive(this.options.archiveRoot ?? path.resolve('.local'), this.options.nowMs ?? Date.now);
-    const isDelta = isDeltaOfflineStrategyId(config.strategy);
-    const gates = config.use4hTrend100 || config.use4hTrend200 || isDelta;
-    const cached = ranged || this.options.archive || this.options.archiveRoot || gates ? await archive.read(pair) : [];
     const cachedWindow = cached.filter(c => c.openTimeMs >= loadWindow.fromMs && c.openTimeMs < loadWindow.toMs);
     const hasMinutes = cachedWindow.length > 0 && !missingMinuteRanges(cachedWindow, loadWindow).length;
     const nonNative = !['1', '5', '15', '60'].includes(timeframeResolution[config.timeframe]);
@@ -691,6 +768,10 @@ export class PracticalBacktestRunner {
       ? macroTrendGates(bars, macroSource ? macroSource.filter(c => c.openTimeMs + 60_000 <= to).map(c => gateCandle(c, 1))
         : 240 % minutes === 0 ? bars : [], macroSource ? 1 : 240 % minutes === 0 ? minutes : 1) : null;
     const roundTripCost = roundTripCostFraction(config);
+    const deltaParity = config.strictRiskLotCap !== undefined || config.marginBufferRatio !== undefined;
+    const externalCostFraction = deltaParity && config.rtCost === undefined
+      ? 2 * (config.takerFeeBps / 10000) * (1 + config.gstRatePct / 100) + 2 * (config.slippageBps / 10000)
+      : roundTripCost;
     let signals = 0, skippedInPosition = 0, skippedDailyHalt = 0, skippedCostGate = 0, dailyHalts = 0;
     const filterRejections: Record<string, number> = {};
     const countRejection = (key: string) => { filterRejections[key] = (filterRejections[key] ?? 0) + 1; };
@@ -698,7 +779,7 @@ export class PracticalBacktestRunner {
 
     let peak = new Decimal(config.capitalInr), maxDrawdown = new Decimal(0);
     let pending: { decision: StrategyDecision; atr: number | null; allowed: boolean; deltaEvent?: DeltaStrategyBarResult } | null = null;
-    let prevRawLong = false, prevRawShort = false;
+    let prevRawLong = false, prevRawShort = false, prevCondLong = false, prevCondShort = false, prevExtLong = false, prevExtShort = false;
     const equityCurve: { timestampMs: number; equityInr: number; drawdownPct: number }[] = [];
     let lastMarkedEquity = new Decimal(config.capitalInr);
     const mark = (timestampMs: number, price: Decimal): void => {
@@ -712,7 +793,8 @@ export class PracticalBacktestRunner {
 
     const evaluateCloseSignal = (i: number, strategyBar: RestCandleRecord) => {
       const update = session.update(strategyBar, { macroTrend: macro?.[i] ?? null });
-      const decision = update.decision, target = decision?.targetExposure, point = macro?.[i];
+      let decision = update.decision;
+      const point = macro?.[i];
       const deltaEv = update.deltaEvent;
       if (deltaEv) {
         const rawLongEdge = deltaEv.rawCondLong && !prevRawLong;
@@ -724,9 +806,43 @@ export class PracticalBacktestRunner {
         }
       }
       const skipExternal = isFuturesEventStrategy(config.strategy);
-      const costOk = skipExternal || costGate(atr[i]!, bars[i]!.close, config.costGateMult, roundTripCost);
-      const macro200Ok = skipExternal || !config.use4hTrend200 || (target === 'LONG' ? point?.long200 : point?.short200) === true;
-      const macro100Ok = skipExternal || !config.use4hTrend100 || (target === 'LONG' ? point?.long100 : point?.short100) === true;
+      const costOk = skipExternal || costGate(atr[i]!, bars[i]!.close, config.costGateMult, externalCostFraction);
+      const macro200Long = skipExternal || !config.use4hTrend200 || point?.long200 === true;
+      const macro200Short = skipExternal || !config.use4hTrend200 || point?.short200 === true;
+      const macro100Long = skipExternal || !config.use4hTrend100 || point?.long100 === true;
+      const macro100Short = skipExternal || !config.use4hTrend100 || point?.short100 === true;
+
+      if (deltaEv && !skipExternal && (config.costGateMult > 0 || config.use4hTrend200 || config.use4hTrend100)) {
+        const condLongEdge = deltaEv.condLong && !prevCondLong;
+        const condShortEdge = deltaEv.condShort && !prevCondShort;
+        prevCondLong = deltaEv.condLong;
+        prevCondShort = deltaEv.condShort;
+        const extLong = deltaEv.condLong && costOk && macro200Long && macro100Long;
+        const extShort = deltaEv.condShort && costOk && macro200Short && macro100Short;
+        const longEdge = extLong && !prevExtLong;
+        const shortEdge = extShort && !prevExtShort;
+        prevExtLong = extLong;
+        prevExtShort = extShort;
+        if (i >= warmupCount) {
+          if ((condLongEdge || condShortEdge) && !costOk) { skippedCostGate++; countRejection('cost_gate'); }
+          if ((condLongEdge && !macro200Long) || (condShortEdge && !macro200Short)) countRejection('macro_4h_trend_200');
+          if ((condLongEdge && !macro100Long) || (condShortEdge && !macro100Short)) countRejection('macro_4h_trend_100');
+        }
+        const filteredTarget: StrategyDecision['targetExposure'] = longEdge ? 'LONG' : shortEdge ? 'SHORT' : 'FLAT';
+        const effectiveTarget: StrategyDecision['targetExposure'] =
+          !deltaParity && filteredTarget === 'FLAT' && (condLongEdge || condShortEdge)
+            ? (condLongEdge ? 'LONG' : 'SHORT')
+            : filteredTarget;
+        if (decision && decision.targetExposure !== effectiveTarget) {
+          decision = { ...decision, targetExposure: effectiveTarget };
+        }
+        const allowed = filteredTarget === 'LONG' || filteredTarget === 'SHORT';
+        return decision ? { decision, atr: atr[i] ?? null, allowed, deltaEvent: deltaEv } : null;
+      }
+
+      const target = decision?.targetExposure;
+      const macro200Ok = target === 'LONG' ? macro200Long : macro200Short;
+      const macro100Ok = target === 'LONG' ? macro100Long : macro100Short;
       const allowed = target === 'LONG' || target === 'SHORT' ? costOk && macro200Ok && macro100Ok : false;
       if (i >= warmupCount && decision?.status === 'READY' && (target === 'LONG' || target === 'SHORT') && !allowed) {
         if (!costOk) { skippedCostGate++; countRejection('cost_gate'); }

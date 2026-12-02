@@ -229,17 +229,21 @@
       takeProfitMode: p.defaultTpPct > 0 ? 'PERCENT' : 'NONE', takeProfitValue: p.defaultTpPct };
   }
   const advancedDefaults = {
-    feeMode: '',
-    maxDailyLossPct: 0,
+    feeMode: 'maker_maker',
+    maxDailyLossPct: 5,
     warmupLookbackBars: '',
-    signalExitTiming: 'BAR_CLOSE',
-    slBeforeLiquidation: false,
-    walkForwardWindows: '',
+    signalExitTiming: 'NEXT_OPEN',
+    slBeforeLiquidation: true,
+    walkForwardWindows: 3,
+    strictRiskLotCap: true,
+    marginBufferRatio: 0.95,
+    windowAnchor: 'LATEST_CANDLE',
+    periodPreset: '180',
   };
   function advancedConfig(values = {}) {
     const out = {
-      signalExitTiming: values.signalExitTiming === 'NEXT_OPEN' ? 'NEXT_OPEN' : 'BAR_CLOSE',
-      slBeforeLiquidation: [true, 'true', 'on', '1'].includes(values.slBeforeLiquidation),
+      signalExitTiming: values.signalExitTiming === 'BAR_CLOSE' ? 'BAR_CLOSE' : (values.signalExitTiming === 'NEXT_OPEN' ? 'NEXT_OPEN' : advancedDefaults.signalExitTiming),
+      slBeforeLiquidation: values.slBeforeLiquidation === undefined ? advancedDefaults.slBeforeLiquidation : [true, 'true', 'on', '1'].includes(values.slBeforeLiquidation),
       maxDailyLossPct: values.maxDailyLossPct !== undefined && values.maxDailyLossPct !== '' && Number.isFinite(Number(values.maxDailyLossPct)) && Number(values.maxDailyLossPct) >= 0
         ? Number(values.maxDailyLossPct) : 0,
     };
@@ -251,6 +255,15 @@
     }
     if (values.walkForwardWindows !== undefined && values.walkForwardWindows !== '' && Number.isInteger(Number(values.walkForwardWindows)) && Number(values.walkForwardWindows) >= 2 && Number(values.walkForwardWindows) <= 12) {
       out.walkForwardWindows = Number(values.walkForwardWindows);
+    }
+    if (values.windowAnchor && ['LATEST_CANDLE', 'CUSTOM_RANGE'].includes(String(values.windowAnchor))) {
+      out.windowAnchor = String(values.windowAnchor);
+    }
+    if (values.strictRiskLotCap !== undefined) {
+      out.strictRiskLotCap = [true, 'true', 'on', '1'].includes(values.strictRiskLotCap);
+    }
+    if (values.marginBufferRatio !== undefined && values.marginBufferRatio !== '' && Number.isFinite(Number(values.marginBufferRatio))) {
+      out.marginBufferRatio = Number(values.marginBufferRatio);
     }
     return out;
   }
@@ -339,6 +352,15 @@
     'LIVE LOCKED: zero live order endpoints, historical 8h funding, or 1m mark triggers.',
     'Refusal reasons', 'Server eligibility checks', 'From Saved Result',
   ];
+  const researchSetupI18nKeys = [
+    'Backtest setup', 'Configure your research', '+ New', 'Edit Strategy', 'Period',
+    'Capital (₹)', 'Risk per trade (%)', 'Advanced settings', 'Leverage, exits & filters',
+    'Daily loss stop %', 'Stop Loss Type', 'SL Value', 'Take Profit Type', 'TP Value',
+    'Trailing Stop', 'Trail ATR Mult', 'Slippage (bps)', 'Window anchor', 'Latest candle',
+    'Custom range', 'SL/TP trigger', '4h EMA(50/200) trend filter', 'Raw ATR ≥ 2× cost gate',
+    'Strict risk lot cap', 'Breakeven at 1R', 'Cancel', 'Apply settings', 'Run backtest',
+    'Research only · No orders placed',
+  ];
   const tamilTitles = ['மீண்டும் வருக', 'மேலோட்டம்', 'சந்தைகள்', 'சந்தைப் பணியிடம்', 'தரவுக் களஞ்சியம்', 'தரவுத் தரம்', 'ஒத்திசைவு மற்றும் வரலாற்றுத் தரவு',
     'உத்தி நூலகம்', 'உத்தி வடிவமைப்பு', 'ஆராய்ச்சி அணி', 'புதிய வரலாற்றுச் சோதனை', 'சோதனை முடிவுகள்', 'வர்த்தகம் மற்றும் நிகழ்வுப் பதிவேடு', 'ஆராய்ச்சி சரிபார்ப்பு', 'உத்தி தரவரிசைகள்',
     'மெய்நிகர் கணக்குகள்', 'மெய்நிகர் பணியிடம்', 'மெய்நிகர் இயக்கம்', 'ஆர்டர்கள்', 'ஆர்டர் விவரங்கள்', 'நிலைகள்', 'இடர் மற்றும் வரம்புகள்', 'ஒத்திசைவு மற்றும் தயார் நிலை',
@@ -422,9 +444,38 @@
     'Refusal reasons': 'நிராகரிப்பு காரணங்கள்',
     'Server eligibility checks': 'சர்வர் தகுதி சோதனைகள்',
     'From Saved Result': 'சேமித்த முடிவிலிருந்து',
+    'Backtest setup': 'பின்னோட்ட சோதனை அமைப்பு',
+    'Configure your research': 'உங்கள் ஆராய்ச்சியை உள்ளமைக்கவும்',
+    '+ New': '+ புதியது',
+    'Edit Strategy': 'உத்தியைத் திருத்து',
+    'Period': 'காலம்',
+    'Capital (₹)': 'மூலதனம் (₹)',
+    'Risk per trade (%)': 'ஒரு வர்த்தக இடர் (%)',
+    'Advanced settings': 'மேம்பட்ட அமைப்புகள்',
+    'Leverage, exits & filters': 'லெவரேஜ், வெளியேற்றங்கள் & வடிகட்டிகள்',
+    'Daily loss stop %': 'தினசரி இழப்பு நிறுத்தம் %',
+    'Stop Loss Type': 'நிறுத்த இழப்பு வகை',
+    'SL Value': 'SL மதிப்பு',
+    'Take Profit Type': 'லாப இலக்கு வகை',
+    'TP Value': 'TP மதிப்பு',
+    'Trailing Stop': 'பின்தொடர் நிறுத்தம்',
+    'Trail ATR Mult': 'பின்தொடர் ATR மடங்கு',
+    'Slippage (bps)': 'சறுக்கல் (bps)',
+    'Window anchor': 'சாளர நங்கூரம்',
+    'Latest candle': 'சமீபத்திய மெழுகுவர்த்தி',
+    'Custom range': 'தனிப்பயன் வரம்பு',
+    'SL/TP trigger': 'SL/TP தூண்டுதல்',
+    '4h EMA(50/200) trend filter': '4மணி EMA(50/200) போக்கு வடிகட்டி',
+    'Raw ATR ≥ 2× cost gate': 'மூல ATR ≥ 2× செலவு வாசல்',
+    'Strict risk lot cap': 'கடுமையான இடர் லாட் வரம்பு',
+    'Breakeven at 1R': '1R-இல் சமநிலை நிறுத்தம்',
+    'Cancel': 'ரத்து செய்',
+    'Apply settings': 'அமைப்புகளைப் பயன்படுத்து',
+    'Run backtest': 'பின்னோட்ட சோதனையை இயக்கு',
+    'Research only · No orders placed': 'ஆராய்ச்சி மட்டுமே · ஆர்டர்கள் இல்லை',
   };
   function screenTitle(id, language) { const screen = screens.find(s => s.id === id); return language === 'ta' ? tamilTitles[(screen?.number || 2) - 1] : screen?.title || id; }
   function translate(text, language) { return language === 'ta' ? tamil[text] || text : text; }
   return { trackedCoins: workspace => workspace?.trackedCoins || ['BTC', 'ETH', 'SOL'], screens, nav, families, family, parent, kernels, parameters, parametersForStrategy, catalogEntries, catalogById, resolution, coverage, paperSummary, paperCurve, tradeMatches, closedDayChange,
-    futuresKernels, strategyDefaults, starterPresets, futuresDefaults, futuresConfig, futuresPreview, advancedDefaults, advancedConfig, phase8I18nKeys, phase9I18nKeys, fundingLabel, positionExposure, sessionAccounting, sessionCurve, allOrders, orderTimeline, filterAlerts, preferences, protectionDefaults, screenTitle, translate };
+    futuresKernels, strategyDefaults, starterPresets, futuresDefaults, futuresConfig, futuresPreview, advancedDefaults, advancedConfig, phase8I18nKeys, phase9I18nKeys, researchSetupI18nKeys, fundingLabel, positionExposure, sessionAccounting, sessionCurve, allOrders, orderTimeline, filterAlerts, preferences, protectionDefaults, screenTitle, translate };
 });

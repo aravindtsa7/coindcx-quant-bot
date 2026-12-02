@@ -133,9 +133,9 @@ describe('Workspace screen rendering', () => {
     expect(preset).toMatchObject({ strategy, leverage: 5, trailingStopPct: 1.5, fundingMode: 'MODELED_FIXED_BPS', fundingRateBpsPer8h: 1 });
     await vi.waitFor(() => expect(f.location.hash).toBe('strategies'));
     f.mainClick('backtest-preset', { id: preset.id }); f.location.hash = '#backtest'; f.windowListeners['hashchange']!();
-    await vi.waitFor(() => expect(f.element('#view').innerHTML).toContain('Backtest configuration'));
+    await vi.waitFor(() => expect(f.element('#view').innerHTML).toContain('Backtest setup'));
     const markup = f.element('#view').innerHTML;
-    for (const text of ['Futures Margin &amp; Leverage', 'Trailing Stop-Loss', 'Perpetual Funding Model', '1.5', 'Modeled 8h Rate (bps)']) expect(markup).toContain(text);
+    for (const text of ['Leverage (1–20x)', 'Trailing Stop', 'Funding Model', '1.5', 'Modeled 8h Rate (bps)']) expect(markup).toContain(text);
     expect(markup).toContain(strategy === 'supertrend' ? 'Multiplier' : 'StdDev Band');
     f.submit('backtest-form', { ...values, coin: 'SOL', selection: preset.id, bars: '120', capitalInr: '5000', takerFeeBps: '5', spreadBps: '1', stopSlippageBps: '5' });
     await vi.waitFor(() => expect(f.fetch.mock.calls.some(([url]) => url === '/api/backtest/run')).toBe(true));
